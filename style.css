@@ -103,3 +103,7 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--ca
 .sticon { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1.5px solid currentColor; border-radius: 5px; font-size: 12px; }
 select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; width: 100%; margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .lvfx b, .lvfx .ring { display: none; } }
+
+body.welcome .tabs { display: none; }
+.stage .ipsrc.breathe-css { animation: breathe 3.8s ease-in-out infinite; transform-origin: 50% 92%; }
+@keyframes breathe { 0%, 100% { transform: none; } 40% { transform: scale(1.02, 1.03); } }

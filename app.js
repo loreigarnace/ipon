@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.3.2';
+const VERSION = '1.4.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -188,9 +188,7 @@ function levelUp() {
 }
 function stageHtml(m) {
   const a = art(m.mood);
-  const media = (a.loop
-    ? `<video id="ipsrc" class="ipsrc" src="${a.loop}" poster="${a.img}" autoplay muted loop playsinline webkit-playsinline preload="auto"></video>`
-    : `<img id="ipsrc" class="ipsrc" src="${a.img}" alt="">`) + `<canvas id="ipon" class="ipcv" aria-hidden="true"></canvas>`;
+  const media = `<img id="ipsrc" class="ipsrc" src="${a.img}" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas>`;
   return `<div class="stage" id="stage" role="img" aria-label="Ipon is ${m.mood}">${media}<span class="lv">Lv ${pendingLevel ? Math.max(0, xp() - 1) : xp()}</span></div><div class="bubble">${esc(bubble(m))}</div>`;
 }
 // ---- breathing: Ipon is redrawn in thin slices so the belly swells, the head follows, the paws stay put
@@ -205,7 +203,7 @@ function startBreath() {
   if (src.tagName === 'VIDEO') { pic = new Image(); pic.src = src.getAttribute('poster'); src.play().catch(() => {}); }
   let cyc = { t0: born, P: 4100, d: 1 }, lag = 0, last = born, lastDraw = 0, shown = false, cost = 0, N = 48, bufFrom = null;
   const belly = v => Math.exp(-(((v - .6) / .17) ** 2)), chest = v => Math.exp(-(((v - .4) / .15) ** 2));
-  const giveUp = () => { cv.dataset.on = 'off'; src.classList.remove('gone'); cv.style.display = 'none'; };
+  const giveUp = () => { cv.dataset.on = 'off'; src.classList.remove('gone'); src.classList.add('breathe-css'); cv.style.display = 'none'; };
   function breath(now) {
     let u = (now - cyc.t0) / cyc.P;
     if (u >= 1) { cyc = { t0: now, P: 3600 + Math.random() * 1100, d: .85 + Math.random() * .25 }; u = 0; }
@@ -261,6 +259,7 @@ function playClip(src) {
 let route = 'today';
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
+  document.body.classList.remove('welcome');
   const m = await model();
   const y = window.scrollY;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
@@ -445,6 +444,7 @@ function viewSettings(m) {
   <div class="card">${sheet ? `<div>Connected to your Google Sheet.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</div>
       <button class="btn ghost" data-act="syncNow">Sync now</button><div style="height:8px"></div><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
     : `<div>On this phone only.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">Deleting the app deletes your data, so make a backup now and then.</div>
+      <button class="btn" data-act="toSheet">Switch to my Google Sheet</button><div class="muted" style="font-size:13px;margin:6px 2px 12px">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</div>
       <button class="btn ghost" data-act="backup">Save a backup file</button><div style="height:8px"></div>
       <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label>`}</div>
   <h2>Reminders</h2>
@@ -492,12 +492,14 @@ function listEditor(key, title, help, ph) {
     <div class="row" style="margin-top:4px"><input id="ladd-${key}" placeholder="${esc(ph)}" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="${key}">Add</button></div></div>`;
 }
 function renderWelcome() {
-  document.querySelectorAll('.tab').forEach(b => b.classList.remove('on'));
+  document.body.classList.add('welcome');
   $('#screen').innerHTML = `<h1>Hi, I'm Ipon!</h1>
-  <div class="stage"><video src="ipon/v01-idle.mp4" poster="ipon/01-hero.jpg" autoplay muted loop playsinline></video></div><div class="bubble">I grow fluffier when you log and stay on budget.</div>
+  <div class="stage" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div><div class="bubble">I grow fluffier when you log and stay on budget.</div>
   <h2>Where should your money live?</h2>
   <button class="card" style="width:100%;text-align:left" data-act="startLocal"><b>On this phone</b><div class="muted" style="font-size:14px;margin-top:4px">Easiest. No account, works offline. Only you see it.</div></button>
-  <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>`;
+  <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>
+  <p class="muted" style="text-align:center;font-size:13px">You can change this later in Me.</p>`;
+  startBreath();
   $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go('today'); } else scan('owner'); };
 }
 
@@ -557,6 +559,7 @@ function bind(m) {
     if (act === 'syncNow') { toast('Syncing…'); return sync(); }
     if (act === 'disconnect') { if (confirm('Disconnect this phone from your sheet? Your sheet keeps everything.')) { ['cache', 'queue'].forEach(LS.del); delete S.conn; S.mode = null; saveSettings(); render(); } return; }
     if (act === 'pair') return scan('partner');
+    if (act === 'toSheet') return scan('owner');
     if (act === 'unpair') { delete S.partnerConn; LS.del('partnerGlimpse'); saveSettings(); return render(true); }
     if (act === 'backup') return backup();
     if (act === 'addPlan') {
@@ -689,7 +692,8 @@ setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 12000
 if ('serviceWorker' in navigator) {
   // get updates on the next open: check for a new version, and reload once when it takes over
   const had = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !sessionStorage.getItem('ipon.reloaded')) { sessionStorage.setItem('ipon.reloaded', 1); location.reload(); } });
+  const bootAt = Date.now();
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && Date.now() - bootAt < 4000 && !sessionStorage.getItem('ipon.reloaded')) { sessionStorage.setItem('ipon.reloaded', 1); location.reload(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update(); }); }).catch(() => {});
 }
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
