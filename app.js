@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -261,8 +261,8 @@ function viewLog(m) {
   <h1>Log</h1>
   <div class="amount" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
   <div class="label">Type</div><div class="chips">${types.map(t => chip('type', t, F.type === t)).join('')}</div>
-  ${WHO_TYPES.indexOf(F.type) >= 0 ? `<div class="label">Who</div><div class="chips">${m.lists.people.map(p => chip('who', p, F.who === p)).join('')}</div>` : ''}
-  ${isIn || F.type === 'Transfer' ? '' : `<div class="label">For</div><div class="chips">${cats.map(c => chip('cat', c, F.cat === c)).join('')}</div>`}
+  ${WHO_TYPES.indexOf(F.type) >= 0 ? `<div class="label">${F.type === 'Payback' ? 'Who paid you back' : F.type === 'Family' ? 'For who' : 'Who you lent to'}</div><div class="chips">${m.lists.people.map(p => chip('who', p, F.who === p)).join('')}</div>` : ''}
+  ${isIn || F.type === 'Transfer' ? '' : `<div class="label">Spent on</div><div class="chips">${cats.map(c => chip('cat', c, F.cat === c)).join('')}</div>`}
   <div class="label">From</div><div class="chips">${accts.map(a => chip('acct', a, F.acct === a)).join('')}</div>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
   <input id="what" placeholder="What was it? (optional)" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
@@ -318,9 +318,9 @@ function viewSettings(m) {
     ${sheet ? `<div class="muted" style="font-size:14px;margin-top:8px">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</div>`
             : S.partnerConn ? `<div style="height:10px"></div><button class="btn ghost" data-act="unpair">Stop sharing</button>`
             : `<div class="muted" style="font-size:14px;margin:8px 0 10px">Your partner shows you a code from their sheet. Scan it to swap glimpses: totals and Ipon only, never your entries.</div><button class="btn ghost" data-act="pair">Scan partner's code</button>`}</div>
-  ${!sheet ? `<h2>Your lists</h2><div class="card"><div class="label" style="margin-top:0">Accounts</div><input id="lAcc" value="${esc(S.lists.accounts.join(', '))}">
-    <div class="label">Categories</div><textarea id="lCat" rows="3">${esc(S.lists.categories.join(', '))}</textarea>
-    <div class="label">People</div><input id="lPeo" value="${esc(S.lists.people.join(', '))}"><button class="btn ghost" style="margin-top:10px" data-act="saveLists">Save lists</button></div>` : ''}
+  ${!sheet ? `<h2>Your choices when logging</h2><div class="card"><div class="muted" style="font-size:14px;margin-bottom:6px">These are the buttons you tap on the + screen. Separate them with commas.</div><div class="label">Where your money is (wallets and banks)</div><input id="lAcc" value="${esc(S.lists.accounts.join(', '))}">
+    <div class="label">What you spend on</div><textarea id="lCat" rows="3">${esc(S.lists.categories.join(', '))}</textarea>
+    <div class="label">People you lend to or pay for</div><div class="muted" style="font-size:13px;margin:-2px 4px 6px">You pick one when it's money lent, paid back, or spent on family.</div><input id="lPeo" value="${esc(S.lists.people.join(', '))}"><button class="btn ghost" style="margin-top:10px" data-act="saveLists">Save lists</button></div>` : ''}
   <p class="muted" style="text-align:center;font-size:12px">Ipon ${VERSION}</p>`;
 }
 function renderWelcome() {
