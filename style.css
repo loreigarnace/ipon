@@ -29,8 +29,8 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--ca
 /* Ipon */
 .stage { position: relative; background: radial-gradient(circle at 50% 45%, #fff 0, var(--stage) 70%); border-radius: 28px; overflow: hidden; aspect-ratio: 1 / .78; }
 .stage img, .stage video { position: absolute; left: 14%; top: 4%; width: 72%; height: 92%; object-fit: contain; mix-blend-mode: multiply; }
-.stage .breathe { animation: breathe 3.6s ease-in-out infinite; transform-origin: 50% 85%; }
-@keyframes breathe { 50% { transform: scale(1.018, .985); } }
+.stage img, .stage video { animation: breathe 3.4s ease-in-out infinite; transform-origin: 50% 92%; will-change: transform; }
+@keyframes breathe { 0%, 100% { transform: scale(1, 1); } 45% { transform: scale(1.025, 1.035); } }
 .bubble { position: relative; margin: 10px 6px 0; background: var(--card); color: var(--ink); border-radius: 16px; padding: 9px 13px; font-size: 14px; box-shadow: var(--shadow); text-align: center; }
 .bubble::before { content: ""; position: absolute; top: -6px; left: 50%; width: 12px; height: 12px; background: inherit; transform: translateX(-50%) rotate(45deg); border-radius: 2px; }
 
@@ -85,3 +85,21 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--ca
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 .btn[data-act="save"] { position: sticky; bottom: calc(72px + max(8px, env(safe-area-inset-bottom))); margin-top: 10px; box-shadow: 0 6px 18px rgba(240, 138, 44, .35); z-index: 2; }
 .key { padding: 12px 0; }
+
+/* level badge + level-up burst */
+.lv { position: absolute; top: 10px; left: 12px; z-index: 3; font-size: 12px; font-weight: 750; padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.85); color: #a85a12; }
+.stage.pop #ipon { animation: ipop .7s cubic-bezier(.2,.8,.2,1); }
+@keyframes ipop { 30% { transform: scale(1.06) translateY(-4%); } 100% { transform: none; } }
+.lvfx { position: absolute; inset: 0; z-index: 4; pointer-events: none; display: grid; place-items: center; }
+.lvfx .ring { position: absolute; width: 40%; aspect-ratio: 1; border-radius: 50%; border: 4px solid #ffb300; box-shadow: 0 0 18px #ffc94d; opacity: 0; animation: ring .9s cubic-bezier(.2,.8,.2,1) forwards; }
+@keyframes ring { 0% { transform: scale(.4); opacity: .9; } 100% { transform: scale(2.2); opacity: 0; } }
+.lvfx b { position: absolute; color: #ffae00; font-size: calc(30px * var(--s)); text-shadow: 0 0 6px #fff, 0 0 14px #ff9d00; opacity: 0;
+  animation: spark 1.3s cubic-bezier(.2,.8,.2,1) var(--d) forwards; }
+@keyframes spark { 0% { transform: translate(0,0) scale(.2) rotate(0); opacity: 1; } 70% { opacity: 1; } 100% { transform: translate(var(--x), var(--y)) scale(1) rotate(160deg); opacity: 0; } }
+.lvpill { position: absolute; top: 12%; background: linear-gradient(135deg,#ffb347,#f08a2c); color: #fff; font-weight: 800; padding: 7px 16px; border-radius: 999px;
+  box-shadow: 0 8px 20px rgba(240,138,44,.45); animation: pill 1.5s cubic-bezier(.2,.8,.2,1) forwards; }
+@keyframes pill { 0% { transform: translateY(14px) scale(.6); opacity: 0; } 18% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-10px); opacity: 0; } }
+.scanhelp ol { margin: 8px 0 8px 18px; padding: 0; line-height: 1.6; }
+.sticon { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1.5px solid currentColor; border-radius: 5px; font-size: 12px; }
+select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; width: 100%; margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .lvfx b, .lvfx .ring { display: none; } }

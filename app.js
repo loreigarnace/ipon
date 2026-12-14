@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.0.1';
+const VERSION = '1.2.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -170,13 +170,28 @@ function bubble(m) {
     glowup: 'A whole week on track! I dressed up for you.'
   }[m.mood];
 }
-let pendingClip = null;
+let pendingClip = null, pendingLevel = false;
+const SFX = new Audio('sfx/levelup.mp3'); SFX.preload = 'auto';
+function ding() { try { SFX.currentTime = 0; SFX.volume = 0.7; SFX.play().catch(() => {}); } catch (e) {} }
+function xp() { return LS.get('xp', 0); }
+function gainXp(n) { LS.set('xp', xp() + (n || 1)); pendingLevel = true; }
+function levelUp() {
+  const st = $('#stage'); if (!st) return;
+  const fx = document.createElement('div'); fx.className = 'lvfx';
+  let h = '<i class="ring"></i>';
+  for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2 + Math.random() * .3, d = 90 + Math.random() * 70;
+    h += `<b style="--x:${Math.cos(a) * d}px;--y:${Math.sin(a) * d * .8}px;--d:${(Math.random() * .15).toFixed(2)}s;--s:${(.6 + Math.random() * .7).toFixed(2)}">✦</b>`; }
+  fx.innerHTML = h + `<span class="lvpill">Level ${xp()}!</span>`;
+  st.appendChild(fx); st.classList.add('pop');
+  const lv = $('.lv', st); if (lv) lv.textContent = 'Lv ' + xp();
+  setTimeout(() => { fx.remove(); st.classList.remove('pop'); }, 1600);
+}
 function stageHtml(m) {
   const a = art(m.mood);
   const media = a.loop
     ? `<video id="ipon" src="${a.loop}" poster="${a.img}" autoplay muted loop playsinline webkit-playsinline preload="auto"></video>`
     : `<img id="ipon" class="breathe" src="${a.img}" alt="">`;
-  return `<div class="stage" id="stage" role="img" aria-label="Ipon is ${m.mood}">${media}</div><div class="bubble">${esc(bubble(m))}</div>`;
+  return `<div class="stage" id="stage" role="img" aria-label="Ipon is ${m.mood}">${media}<span class="lv">Lv ${pendingLevel ? Math.max(0, xp() - 1) : xp()}</span></div><div class="bubble">${esc(bubble(m))}</div>`;
 }
 function playClip(src) {
   const st = $('#stage'); if (!st) return;
@@ -197,12 +212,13 @@ async function render(keepScroll) {
   const m = await model();
   const y = window.scrollY;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
-  const fn = { today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
+  const fn = { history: viewHistory, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
   $('#screen').innerHTML = fn(m);
   bind(m);
   if (keepScroll) window.scrollTo(0, y);
   if (route === 'today' && pendingClip && m.mood !== 'sad') { const c = pendingClip; pendingClip = null; setTimeout(() => playClip(c), 300); }
+  if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
 }
 
 function viewToday(m) {
@@ -226,7 +242,7 @@ function viewToday(m) {
   ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:54px;height:54px;border-radius:16px;mix-blend-mode:multiply;background:var(--stage)">
     <div class="grow" style="flex:1"><div><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>
     <span class="pill">${esc(p.mood || '')}</span></div>` : ''}
-  <h2>Today's entries</h2>
+  <div class="row"><h2>Today's entries</h2><button class="chip" data-go-in="history" style="margin-top:12px">All past entries →</button></div>
   <div class="card" style="padding:4px 14px">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}</div>
   ${syncLine(m)}`;
 }
@@ -258,7 +274,7 @@ function viewLog(m) {
   const chip = (group, v, on) => `<button class="chip ${on ? 'on' : ''}" data-chip="${group}" data-v="${esc(v)}">${group === 'cat' && ICON[v] ? ICON[v] + ' ' : ''}${esc(v)}</button>`;
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
   return `
-  <h1>Log</h1>
+  <div class="row"><h1>Log</h1><button class="chip" data-act="openScan">📷 Scan receipt or list</button></div>
   <div class="amount" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
   <div class="label">Type</div><div class="chips">${types.map(t => chip('type', t, F.type === t)).join('')}</div>
   ${WHO_TYPES.indexOf(F.type) >= 0 ? `<div class="label">${F.type === 'Payback' ? 'Who paid you back' : F.type === 'Family' ? 'For who' : 'Who you lent to'}</div><div class="chips">${m.lists.people.map(p => chip('who', p, F.who === p)).join('')}</div>` : ''}
@@ -268,6 +284,71 @@ function viewLog(m) {
   <input id="what" placeholder="What was it? (optional)" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
   <div class="seg" style="margin-top:10px"><button data-date="${m.today}" class="${F.date === m.today ? 'on' : ''}">Today</button><button data-date="${addDays(m.today, -1)}" class="${F.date !== m.today ? 'on' : ''}">Yesterday</button></div>
   <button class="btn" data-act="save">Save</button>`;
+}
+let HM = null; const HLOAD = {};
+const monthName = k => new Date(k + '-15T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const addMonth = (k, d) => { const [y, mo] = k.split('-').map(Number); const t = new Date(Date.UTC(y, mo - 1 + d, 15)); return t.toISOString().slice(0, 7); };
+async function loadHistory(month) {
+  if (HLOAD[month]) return; HLOAD[month] = 1;
+  try {
+    if (S.mode === 'sheet') { const r = await call(S.conn, { action: 'history', month }); if (r.ok) LS.set('hist', { ...LS.get('hist', {}), [month]: { rows: r.rows, first: r.first, at: Date.now() } }); }
+    else { const all = await dbAll('tx'); const first = all.reduce((f, r) => r.date.slice(0, 7) < f ? r.date.slice(0, 7) : f, month);
+      LS.set('hist', { ...LS.get('hist', {}), [month]: { rows: all.filter(r => r.date.slice(0, 7) === month).sort((a, b) => b.date.localeCompare(a.date) || b.made - a.made), first, at: Date.now() } }); }
+  } catch (e) { toast('Could not load that month. Check your signal.'); }
+  delete HLOAD[month]; if (route === 'history') render(true);
+}
+function viewHistory(m) {
+  HM = HM || m.today.slice(0, 7);
+  const h = LS.get('hist', {})[HM];
+  if (!h || Date.now() - h.at > 60000) loadHistory(HM);
+  const nav = `<div class="row" style="margin:4px 0 12px"><button class="chip" data-hm="-1" ${h && h.first >= HM ? 'disabled style="opacity:.35"' : ''}>‹</button>
+    <b style="font-size:18px">${esc(monthName(HM))}</b><button class="chip" data-hm="1" ${HM >= m.today.slice(0, 7) ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
+  if (!h) return `<div class="row"><h1>History</h1><button class="chip" data-go-in="today">Back</button></div>${nav}<div class="card muted">Loading from your sheet…</div>`;
+  const mine = h.rows.filter(r => r.type === 'Mine').reduce((t, r) => t + (+r.out || 0), 0);
+  const inn = h.rows.reduce((t, r) => t + (+r.in || 0), 0);
+  const days = {}; h.rows.forEach(r => { (days[r.date] = days[r.date] || []).push(r); });
+  const list = Object.keys(days).sort().reverse().map(d => {
+    const spent = days[d].filter(r => r.type === 'Mine').reduce((t, r) => t + (+r.out || 0), 0);
+    return `<div class="row" style="margin:16px 4px 6px"><b>${esc(niceDate(d))}</b><span class="muted num">${spent ? peso(spent) + ' yours' : ''}</span></div>
+      <div class="card" style="padding:4px 14px">${days[d].map(rowHtml).join('')}</div>`;
+  }).join('');
+  return `<div class="row"><h1>History</h1><button class="chip" data-go-in="today">Back</button></div>${nav}
+    <div class="card row"><div><div class="muted">Your spending</div><div style="font-size:24px;font-weight:700" class="num">${peso(mine)}</div></div>
+    <div style="text-align:right"><div class="muted">Money in</div><div style="font-size:24px;font-weight:700;color:var(--good)" class="num">${peso(inn)}</div></div></div>
+    <div class="muted" style="font-size:13px;margin:0 4px">${h.rows.length} entries</div>
+    ${list || '<div class="card muted">Nothing logged this month.</div>'}`;
+}
+let SC = { kind: 'receipt', text: '', res: null };
+function viewScan(m) {
+  const cats = m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c));
+  const catSel = (i, cur) => `<select data-scat="${i}">${['', ...cats].map(c => `<option ${c === cur ? 'selected' : ''} value="${esc(c)}">${c ? esc(c) : 'Pick one'}</option>`).join('')}</select>`;
+  let out = '';
+  if (SC.res && SC.kind === 'receipt') {
+    const r = SC.res;
+    out = r.total ? `<div class="card"><div class="muted">Total found${r.confidence === 'low' ? ' (please check it)' : ''}</div>
+      <input id="srAmt" inputmode="decimal" value="${r.total}" style="font-size:30px;font-weight:750;margin:6px 0">
+      <div class="label">What was it for?</div><input id="srWhat" value="${esc(r.merchant)}" placeholder="Like Jollibee lunch">
+      <div class="label">Spent on</div>${catSel('r', r.category)}
+      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === S.lastAccount ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+      <button class="btn" style="margin-top:12px" data-act="scanSaveReceipt">Save ${peso(r.total)}</button></div>`
+      : `<div class="card">I couldn't find a total. Try scanning again closer to the TOTAL line, or type it on the + screen.</div>`;
+  }
+  if (SC.res && SC.kind === 'list') {
+    out = SC.res.length ? `<div class="card" style="padding:6px 14px">${SC.res.map((x, i) => `<div class="item" style="flex-wrap:wrap"><div class="grow"><input data-swhat="${i}" value="${esc(x.what)}"></div>
+      <input data-samt="${i}" inputmode="decimal" value="${x.amount}" style="width:100px;text-align:right"><div style="flex-basis:100%">${catSel(i, x.category)}</div>
+      <button class="muted" data-sdel="${i}" aria-label="Remove">Remove</button></div>`).join('')}</div>
+      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === S.lastAccount ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+      <button class="btn" style="margin-top:12px" data-act="scanSaveList">Add all ${SC.res.length} (${peso(SC.res.reduce((t, x) => t + (+x.amount || 0), 0))})</button>`
+      : `<div class="card">I couldn't find any amounts. Each line needs a number, like "bigas 250".</div>`;
+  }
+  return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>
+  <div class="seg"><button data-skind="receipt" class="${SC.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-skind="list" class="${SC.kind === 'list' ? 'on' : ''}">Written list</button></div>
+  <div class="card scanhelp"><b>How to scan</b><ol>
+    <li>Tap the box below once.</li><li>Tap <b>Scan Text</b> <span class="sticon">⌗</span> (it pops up above the box or on the keyboard).</li>
+    <li>Point your camera at the ${SC.kind === 'receipt' ? 'receipt' : 'list'}, then tap <b>Insert</b>.</li></ol>
+    <div class="muted" style="font-size:13px">Your iPhone reads it right on the phone. Nothing is sent anywhere.</div></div>
+  <textarea id="stext" rows="5" placeholder="${SC.kind === 'receipt' ? 'Tap here, then Scan Text' : 'Tap here, then Scan Text. Or type: bigas 250, ulam 180'}">${esc(SC.text)}</textarea>
+  <button class="btn" style="margin:10px 0 14px" data-act="scanRead">Read it</button>${out}`;
 }
 function viewPlan(m) {
   const p = m.plan;
@@ -313,15 +394,49 @@ function viewSettings(m) {
     : `<div>On this phone only.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">Deleting the app deletes your data, so make a backup now and then.</div>
       <button class="btn ghost" data-act="backup">Save a backup file</button><div style="height:8px"></div>
       <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label>`}</div>
+  <h2>Reminders</h2>
+  <div class="card">${remindCard()}</div>
   <h2>Partner</h2>
   <div class="card">${m.partner ? `<div><b>${esc(m.partner.name)}</b> shares a glimpse with you.</div>` : '<div class="muted">No partner glimpse yet.</div>'}
     ${sheet ? `<div class="muted" style="font-size:14px;margin-top:8px">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</div>`
             : S.partnerConn ? `<div style="height:10px"></div><button class="btn ghost" data-act="unpair">Stop sharing</button>`
             : `<div class="muted" style="font-size:14px;margin:8px 0 10px">Your partner shows you a code from their sheet. Scan it to swap glimpses: totals and Ipon only, never your entries.</div><button class="btn ghost" data-act="pair">Scan partner's code</button>`}</div>
-  ${!sheet ? `<h2>Your choices when logging</h2><div class="card"><div class="muted" style="font-size:14px;margin-bottom:6px">These are the buttons you tap on the + screen. Separate them with commas.</div><div class="label">Where your money is (wallets and banks)</div><input id="lAcc" value="${esc(S.lists.accounts.join(', '))}">
-    <div class="label">What you spend on</div><textarea id="lCat" rows="3">${esc(S.lists.categories.join(', '))}</textarea>
-    <div class="label">People you lend to or pay for</div><div class="muted" style="font-size:13px;margin:-2px 4px 6px">You pick one when it's money lent, paid back, or spent on family.</div><input id="lPeo" value="${esc(S.lists.people.join(', '))}"><button class="btn ghost" style="margin-top:10px" data-act="saveLists">Save lists</button></div>` : ''}
+  ${!sheet ? `<h2>Your buttons on the + screen</h2>
+  <p class="muted" style="font-size:14px;margin:-2px 4px 10px">Tap × to remove one. Type a new one and tap Add.</p>
+  ${listEditor('accounts', 'Where your money is', 'Your wallets and banks, like Cash or GCash.', 'Like BDO')}
+  ${listEditor('categories', 'What you spend on', 'Groups for your spending, like Food or Rides.', 'Like School')}
+  ${listEditor('people', 'People you lend to or spend on', "Only asked when it's money you lent, money paid back to you, or family spending.", 'Like Tita Baby')}` : ''}
   <p class="muted" style="text-align:center;font-size:12px">Ipon ${VERSION}</p>`;
+}
+function pushConn() { return S.mode === 'sheet' ? S.conn : S.partnerConn; }
+function remindCard() {
+  if (LS.get('pushOn', false)) return `<div>Ipon reminds you at 9 PM if you haven't logged yet.</div>`;
+  if (!pushConn()) return `<div class="muted" style="font-size:14px">Reminders come from a Google Sheet. Connect a sheet, or scan your partner's code, to turn them on.</div>`;
+  if (!('Notification' in window) || !('PushManager' in window) || !navigator.standalone && !matchMedia('(display-mode: standalone)').matches)
+    return `<div class="muted" style="font-size:14px">Open Ipon from its Home Screen icon to turn on reminders. (iPhone only allows reminders there.)</div>`;
+  return `<div class="muted" style="font-size:14px;margin-bottom:10px">A nudge at 9 PM if you haven't logged. It never shows amounts.</div><button class="btn ghost" data-act="pushOn">Turn on reminders</button>`;
+}
+function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
+async function enablePush() {
+  const perm = await Notification.requestPermission(); // first, while the tap still counts
+  if (perm !== 'granted') return toast('Reminders blocked. Allow them in Settings > Notifications > Ipon.');
+  try {
+    let cfg = LS.get('pushcfg', null);
+    if (!cfg) { const r = await call(pushConn(), { action: 'push_config' }); cfg = r.web; if (cfg) LS.set('pushcfg', cfg); }
+    if (!cfg) return toast("Reminders aren't set up in the sheet yet.");
+    if (!window.firebase) { await loadScript('vendor/firebase-app-compat.js'); await loadScript('vendor/firebase-messaging-compat.js'); }
+    if (!firebase.apps.length) firebase.initializeApp({ apiKey: cfg.apiKey, projectId: cfg.projectId, messagingSenderId: cfg.messagingSenderId, appId: cfg.appId });
+    const reg = await navigator.serviceWorker.ready;
+    const token = await firebase.messaging().getToken({ vapidKey: cfg.vapidKey, serviceWorkerRegistration: reg });
+    const r = await call(pushConn(), { action: 'push_add', token });
+    if (!r.ok) throw new Error(r.error);
+    LS.set('pushOn', true); toast('Reminders on'); render(true);
+  } catch (e) { toast('Could not turn on reminders. Try again with signal.'); }
+}
+function listEditor(key, title, help, ph) {
+  return `<div class="card"><div style="font-weight:700">${esc(title)}</div><div class="muted" style="font-size:13px;margin:2px 0 10px">${esc(help)}</div>
+    <div class="chips" style="flex-wrap:wrap">${S.lists[key].map(v => `<span class="chip">${esc(v)} <button data-ldel="${key}" data-v="${esc(v)}" aria-label="Remove ${esc(v)}" style="color:var(--soft);margin-left:4px">×</button></span>`).join('')}</div>
+    <div class="row" style="margin-top:4px"><input id="ladd-${key}" placeholder="${esc(ph)}" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="${key}">Add</button></div></div>`;
 }
 function renderWelcome() {
   document.querySelectorAll('.tab').forEach(b => b.classList.remove('on'));
@@ -344,13 +459,38 @@ function bind(m) {
     if (t.dataset.date) { F.date = t.dataset.date; F.what = $('#what').value; return render(); }
     if (t.dataset.tick) return tick(m, t.dataset.tick, t.dataset.item);
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
+    if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
+    if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
+    if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
+    if (t.dataset.goIn) { if (t.dataset.goIn === 'history') HM = null; return go(t.dataset.goIn); }
+    if (t.dataset.hm) { HM = addMonth(HM, +t.dataset.hm); return render(); }
+    if (t.dataset.sdel) { scanKeep(); SC.res.splice(+t.dataset.sdel, 1); return render(true); }
     const act = t.dataset.act;
-    if (act === 'save') return saveEntry(m);
+    if (act === 'openScan') { SC = { kind: SC.kind, text: '', res: null }; return go('scan'); }
+    if (act === 'scanRead') {
+      SC.text = $('#stext').value;
+      if (!SC.text.trim()) return toast('Scan or type something first');
+      SC.res = SC.kind === 'receipt' ? IponScan.parseReceipt(SC.text) : IponScan.parseList(SC.text);
+      return render();
+    }
+    if (act === 'scanSaveReceipt') {
+      const amt = Math.round((+$('#srAmt').value || 0) * 100) / 100; if (!(amt > 0)) return toast('Check the total');
+      ding(); S.lastAccount = $('#srAcct').value; saveSettings();
+      await commitEntry({ out: amt, description: $('#srWhat').value.trim(), category: $('[data-scat="r"]').value, account: S.lastAccount, note: 'Scanned receipt' });
+      toast('Saved ' + peso(amt)); SC = { kind: 'receipt', text: '', res: null }; gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
+    }
+    if (act === 'scanSaveList') {
+      scanKeep(); const rows = SC.res.filter(x => +x.amount > 0); if (!rows.length) return;
+      ding(); S.lastAccount = $('#srAcct').value; saveSettings();
+      for (const x of rows) await commitEntry({ out: Math.round(+x.amount * 100) / 100, description: x.what, category: x.category, account: S.lastAccount, note: 'Scanned list' });
+      toast('Added ' + rows.length + ' entries'); SC = { kind: 'list', text: '', res: null }; gainXp(rows.length); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
+    }
+    if (act === 'save') { if (+F.amt > 0) ding(); return saveEntry(m); }
     if (act === 'quiet') {
       if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
-      pendingClip = art('happy').furry ? 'ipon/v02-happy.mp4' : null; toast('Logged a no-spend day. Ipon is proud.'); return render();
+      ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
     if (act === 'saveSettings') {
       S.name = $('#sName').value.trim(); if ($('#sLimit')) S.limit = Math.max(1, +$('#sLimit').value || 1000); S.familyBudget = +$('#sFam').value || 0;
@@ -360,6 +500,7 @@ function bind(m) {
       const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
       S.lists = { ...S.lists, accounts: sp($('#lAcc').value), categories: sp($('#lCat').value), people: sp($('#lPeo').value) }; saveSettings(); toast('Lists saved'); return;
     }
+    if (act === 'pushOn') return enablePush();
     if (act === 'syncNow') { toast('Syncing…'); return sync(); }
     if (act === 'disconnect') { if (confirm('Disconnect this phone from your sheet? Your sheet keeps everything.')) { ['cache', 'queue'].forEach(LS.del); delete S.conn; S.mode = null; saveSettings(); render(); } return; }
     if (act === 'pair') return scan('partner');
@@ -377,6 +518,10 @@ function bind(m) {
   const st = $('#stage');
   if (st) st.onclick = () => { if (art(m.mood).furry) playClip('ipon/v03-twist.mp4'); };
   const rs = $('#restore'); if (rs) rs.onchange = () => restore(rs.files[0]);
+}
+function scanKeep() {
+  if (!SC.res || SC.kind !== 'list') return;
+  SC.res.forEach((x, i) => { const w = $(`[data-swhat="${i}"]`), a = $(`[data-samt="${i}"]`), c = $(`[data-scat="${i}"]`); if (w) x.what = w.value; if (a) x.amount = +a.value || 0; if (c) x.category = c.value; });
 }
 function key(k) {
   let a = F.amt;
@@ -400,9 +545,15 @@ async function saveEntry(m) {
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
   S.lastAccount = F.acct; saveSettings();
   toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : ''));
-  F = null; pendingClip = 'ipon/v02-happy.mp4';
+  F = null; pendingClip = 'ipon/v02-happy.mp4'; gainXp(1);
   if (S.partnerConn) setTimeout(sync, 500);
   go('today');
+}
+async function commitEntry(e) {
+  const cid = uid();
+  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: '', out: e.out, category: e.category || '', type: e.type || 'Mine', who: '', note: e.note || '' };
+  if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
+  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: 0, out: +entry.out, made: Date.now() });
 }
 async function tick(m, id, item) {
   if (m.local) { const all = await dbAll('plan'); const it = all.find(x => x.id === id); if (it) { it.paid = !it.paid; await dbPut('plan', it); } return render(true); }
@@ -484,5 +635,5 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 120000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
-route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'plan', 'owed', 'settings'].includes(route)) route = 'today';
+route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings'].includes(route)) route = 'today';
 render(); sync();
