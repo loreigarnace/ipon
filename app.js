@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -288,13 +288,13 @@ function viewToday(m) {
     <div class="num" style="font-weight:600;${spent > m.limit ? 'color:var(--bad)' : ''}">${spent > m.limit ? 'Over by ' + peso(spent - m.limit) : peso(m.limit - spent) + ' left'}</div>
     <div class="muted" style="font-size:13px;margin-top:4px">One-offs, fronted and transfers don't count.</div>
   </div>
-  ${!m.todayRows.length && !quietToday ? `<button class="btn ghost" data-act="quiet">I spent nothing today</button>` : ''}
+  ${!m.todayRows.length && !quietToday ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
   <div class="card row"><div><div class="muted">Family this month</div><div style="font-size:24px;font-weight:700" class="num">${peso(m.month.family)}</div></div>
     ${S.familyBudget ? `<div class="muted num">of ${peso(S.familyBudget)}</div>` : ''}</div>
   ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:54px;height:54px;border-radius:16px;mix-blend-mode:multiply;background:var(--stage)">
     <div class="grow" style="flex:1"><div><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>
     <span class="pill">${esc(p.mood || '')}</span></div>` : ''}
-  <div class="row"><h2>Today's entries</h2><button class="chip" data-go-in="history" style="margin-top:12px">All past entries →</button></div>
+  <div class="row sechead"><h2>Today's entries</h2><button class="chip small" data-go-in="history">All past entries →</button></div>
   <div class="card" style="padding:4px 14px">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}</div>
   ${syncLine(m)}`;
 }
@@ -318,24 +318,39 @@ function ago(iso) { const s = (Date.now() - new Date(iso)) / 1000; return s < 90
 let F = null;
 function newForm(m) { return { amt: '', type: 'Mine', cat: '', acct: S.lastAccount || m.lists.accounts[0] || 'Cash', who: '', what: '', date: m.today }; }
 function usageSort(list, key) { const u = LS.get('usage', {})[key] || {}; return list.slice().sort((a, b) => (u[b] || 0) - (u[a] || 0)); }
+const NOT_SPEND = /income|payback|vex pay|loan or fronted|salary|commission|goodwill|gift \/ /i;
+const IN_DEFAULTS = ['Salary', 'Commission', 'Gift / goodwill', 'Other income'];
+function inCats(m) {
+  const l = m.lists.categories.filter(c => /income|vex pay|salary|commission|goodwill/i.test(c));
+  IN_DEFAULTS.forEach(c => { if (!l.some(x => x.toLowerCase() === c.toLowerCase())) l.push(c); });
+  return usageSort(l, 'cat');
+}
+const TYPE_LABEL = { Mine: 'Mine', Family: 'Family', Fronted: 'I paid for someone', 'One-off': 'One-off (big, rare)', Transfer: 'Moved between my accounts', Income: 'I earned it', Payback: 'Someone paid me back' };
 function viewLog(m) {
   F = F || newForm(m);
-  const cats = usageSort(m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c)), 'cat');
-  const accts = usageSort(m.lists.accounts, 'acct');
-  const types = m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types;
-  const chip = (group, v, on) => `<button class="chip ${on ? 'on' : ''}" data-chip="${group}" data-v="${esc(v)}">${group === 'cat' && ICON[v] ? ICON[v] + ' ' : ''}${esc(v)}</button>`;
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
+  const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
+  const cats = isIn ? inCats(m) : usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat');
+  const accts = usageSort(m.lists.accounts, 'acct');
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(m.today, -i));
+  const dayName = (d, i) => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(d);
+  const pick = (field, label, opts, cur, shown) => `<label class="pick"><span>${label}</span><b class="${cur ? '' : 'muted'}">${esc(shown || cur || 'Pick one')}</b>
+    <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
+  const tiles = [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
+  if (F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted')
+    tiles.push(pick('cat', isIn ? 'What for' : 'Spent on', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
+  if (WHO_TYPES.indexOf(F.type) >= 0)
+    tiles.push(pick('who', F.type === 'Payback' ? 'Who paid you' : F.type === 'Family' ? 'For who' : 'Who', [['', 'Pick one'], ...m.lists.people.map(p => [p, p])], F.who));
+  tiles.push(pick('acct', isIn ? 'Into' : F.type === 'Transfer' ? 'From' : 'Paid from', accts.map(a => [a, a]), F.acct));
+  tiles.push(pick('date', 'When', days.map((d, i) => [d, dayName(d, i)]), F.date, dayName(F.date, days.indexOf(F.date))));
   return `
-  <div class="row"><h1>Log</h1><button class="chip" data-act="openScan">📷 Scan receipt or list</button></div>
-  <div class="amount" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
-  <div class="label">Type</div><div class="chips">${types.map(t => chip('type', t, F.type === t)).join('')}</div>
-  ${WHO_TYPES.indexOf(F.type) >= 0 ? `<div class="label">${F.type === 'Payback' ? 'Who paid you back' : F.type === 'Family' ? 'For who' : 'Who you lent to'}</div><div class="chips">${m.lists.people.map(p => chip('who', p, F.who === p)).join('')}</div>` : ''}
-  ${isIn || F.type === 'Transfer' ? '' : `<div class="label">Spent on</div><div class="chips">${cats.map(c => chip('cat', c, F.cat === c)).join('')}</div>`}
-  <div class="label">From</div><div class="chips">${accts.map(a => chip('acct', a, F.acct === a)).join('')}</div>
+  <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn ? '' : 'on'}">Money out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">Money in</button></div>
+    <button class="chip icon" data-act="openScan" aria-label="Scan a receipt or list">📷</button></div>
+  <div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
+  <div class="picks">${tiles.join('')}</div>
+  <input id="what" placeholder="${isIn ? 'Note, like who it was from (optional)' : 'What was it? (optional)'}" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
-  <input id="what" placeholder="What was it? (optional)" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
-  <div class="seg" style="margin-top:10px"><button data-date="${m.today}" class="${F.date === m.today ? 'on' : ''}">Today</button><button data-date="${addDays(m.today, -1)}" class="${F.date !== m.today ? 'on' : ''}">Yesterday</button></div>
-  <button class="btn" data-act="save">Save</button>`;
+  <button class="btn ${isIn ? 'good' : ''}" data-act="save">${isIn ? 'Save money in' : 'Save'}</button>`;
 }
 let HM = null; const HLOAD = {};
 const monthName = k => new Date(k + '-15T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -506,12 +521,18 @@ function renderWelcome() {
 // ---------------- actions ----------------
 function bind(m) {
   const sc = $('#screen');
+  sc.onchange = e => {
+    const t = e.target; if (!t.dataset || !t.dataset.f || !F) return;
+    F[t.dataset.f] = t.value; F.what = $('#what') ? $('#what').value : F.what;
+    if (t.dataset.f === 'type' && WHO_TYPES.indexOf(t.value) < 0) F.who = '';
+    render();
+  };
   sc.onclick = async e => {
     const t = e.target.closest('button,[data-act]'); if (!t) return;
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
-    if (t.dataset.date) { F.date = t.dataset.date; F.what = $('#what').value; return render(); }
+    if (t.dataset.dir) { const toIn = t.dataset.dir === 'in'; if ((IN_TYPES.indexOf(F.type) >= 0) !== toIn) { F.type = toIn ? 'Income' : 'Mine'; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
     if (t.dataset.tick) return tick(m, t.dataset.tick, t.dataset.item);
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
     if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
@@ -593,7 +614,7 @@ async function saveEntry(m) {
   const amount = Math.round((+F.amt || 0) * 100) / 100;
   if (!(amount > 0)) return toast('Type an amount first');
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
-  const cat = isIn ? (F.type === 'Payback' ? 'Payback' : 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
+  const cat = isIn ? (F.type === 'Payback' ? 'Payback' : F.cat || 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
   const cid = uid();
   const entry = { date: F.date, account: F.acct, description: F.what || cat || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who: F.who, note: '' };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
@@ -638,7 +659,9 @@ async function restore(file) {
 }
 
 // ---------------- QR scanning (inside the installed app) ----------------
+function needQr() { return window.jsQR ? Promise.resolve() : new Promise((ok, no) => { const el = document.createElement('script'); el.src = 'vendor/jsQR.js'; el.onload = ok; el.onerror = no; document.head.appendChild(el); }); }
 async function scan(role) {
+  needQr().catch(() => {});
   const ov = document.createElement('div'); ov.className = 'scan';
   ov.innerHTML = `<video playsinline muted></video><div class="frame"></div><button>Cancel</button>`;
   document.body.appendChild(ov);

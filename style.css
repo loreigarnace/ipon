@@ -107,3 +107,23 @@ select { font: inherit; color: var(--ink); background: var(--card); border: 1px 
 body.welcome .tabs { display: none; }
 .stage .ipsrc.breathe-css { animation: breathe 3.8s ease-in-out infinite; transform-origin: 50% 92%; }
 @keyframes breathe { 0%, 100% { transform: none; } 40% { transform: scale(1.02, 1.03); } }
+
+.sechead { margin: 22px 4px 8px; } .sechead h2 { margin: 0; }
+.chip.small { padding: 7px 12px; font-size: 14px; }
+.logtop { gap: 8px; margin-bottom: 2px; } .logtop .seg { flex: 1; margin: 0; } .chip.icon { padding: 9px 13px; font-size: 18px; }
+.seg.dir button.on.in { color: var(--good); }
+.amount.in { color: var(--good); }
+.picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 8px; }
+.pick { position: relative; display: block; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px 30px 8px 12px; min-width: 0; }
+.pick::after { content: ''; position: absolute; right: 13px; top: 50%; width: 7px; height: 7px; border: solid var(--soft); border-width: 0 2px 2px 0; transform: translateY(-70%) rotate(45deg); }
+.pick span { display: block; font-size: 12px; color: var(--soft); font-weight: 600; }
+.pick b { display: block; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; -webkit-appearance: none; appearance: none; }
+.pick:active { transform: scale(.98); }
+.btn.good { background: var(--good); box-shadow: 0 6px 18px rgba(90, 164, 105, .35); }
+#screen .pad { margin: 8px 0; gap: 7px; }
+#screen .pad .key { padding: 10px 0; font-size: 24px; }
+#screen .amount { font-size: 44px; padding: 2px 0 4px; }
+#screen #what { padding: 10px 12px; }
+#screen .pad { gap: 6px; } #screen .pad .key { padding: 0; height: clamp(40px, 6.4vh, 56px); }
+#screen .amount { font-size: clamp(36px, 6vh, 48px); }
