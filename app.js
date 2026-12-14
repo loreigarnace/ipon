@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -198,12 +198,14 @@ const easeIO = x => .5 - .5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
 function startBreath() {
   const cv = $('#ipon'), src = $('#ipsrc'); if (!cv || !src || cv.dataset.on) return;
   cv.dataset.on = 1;
-  const ctx = cv.getContext('2d'), soft = matchMedia('(prefers-reduced-motion: reduce)').matches ? .5 : 1, still = false;
+  const ctx = cv.getContext('2d'), soft = matchMedia('(prefers-reduced-motion: reduce)').matches ? .5 : 1;
+  const buf = document.createElement('canvas'), bctx = buf.getContext('2d'); // one copy of the frame per tick; slices come from here
   const born = performance.now();
   let pic = null; // the still picture, used when the video can't play (Low Power Mode)
   if (src.tagName === 'VIDEO') { pic = new Image(); pic.src = src.getAttribute('poster'); src.play().catch(() => {}); }
-  let cyc = { t0: performance.now(), P: 4100, d: 1 }, lag = 0, last = performance.now(), shown = false;
-  const N = 110, belly = v => Math.exp(-(((v - .6) / .17) ** 2)), chest = v => Math.exp(-(((v - .4) / .15) ** 2));
+  let cyc = { t0: born, P: 4100, d: 1 }, lag = 0, last = born, lastDraw = 0, shown = false, cost = 0, N = 48, bufFrom = null;
+  const belly = v => Math.exp(-(((v - .6) / .17) ** 2)), chest = v => Math.exp(-(((v - .4) / .15) ** 2));
+  const giveUp = () => { cv.dataset.on = 'off'; src.classList.remove('gone'); cv.style.display = 'none'; };
   function breath(now) {
     let u = (now - cyc.t0) / cyc.P;
     if (u >= 1) { cyc = { t0: now, P: 3600 + Math.random() * 1100, d: .85 + Math.random() * .25 }; u = 0; }
@@ -211,31 +213,35 @@ function startBreath() {
     return b * cyc.d;
   }
   function frame(now) {
-    if (!cv.isConnected) return;
-    const dt = now - last; last = now;
-    if (document.hidden) return requestAnimationFrame(frame);
-    let from = src;
-    if (src.tagName === 'VIDEO' && (src.readyState < 2 || (src.paused && now - born > 800))) from = pic && pic.complete && pic.naturalWidth ? pic : null;
-    const sw = from ? (from.videoWidth || from.naturalWidth) : 0, sh = from ? (from.videoHeight || from.naturalHeight) : 0;
-    const ready = !!sw;
-    if (ready) {
-      const dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
-      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    if (!cv.isConnected || cv.dataset.on === 'off') return;
+    requestAnimationFrame(frame);
+    if (document.hidden || now - lastDraw < 32) return; // about 30 frames a second is plenty for a breath
+    const dt = now - last; last = now; lastDraw = now;
+    try {
+      let from = src;
+      if (src.tagName === 'VIDEO' && (src.readyState < 2 || (src.paused && now - born > 800))) from = pic && pic.complete && pic.naturalWidth ? pic : null;
+      if (!from) return;
+      const t0 = performance.now();
+      const dpr = Math.min(1.5, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+      if (!W || !H) return;
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; buf.width = W; buf.height = H; bufFrom = null; }
+      if (from.tagName === 'VIDEO' || bufFrom !== from) { bctx.clearRect(0, 0, W, H); bctx.drawImage(from, 0, 0, W, H); bufFrom = from; }
       const b = breath(now) * soft; lag += (b - lag) * (1 - Math.exp(-dt / 220)); // the head follows a beat later
       ctx.clearRect(0, 0, W, H);
-      const strip = sh / N, base = H / N, hs = [];
-      for (let i = 0; i < N; i++) { const v = (i + .5) / N; hs.push(v > .86 ? base : base * (1 + .042 * (b * belly(v) * .7 + lag * chest(v) * .6))); }
+      const strip = H / N, hs = [];
+      for (let i = 0; i < N; i++) { const v = (i + .5) / N; hs.push(v > .86 ? strip : strip * (1 + .042 * (b * belly(v) * .7 + lag * chest(v) * .6))); }
       let y = H;
       for (let i = N - 1; i >= 0; i--) {
         const v = (i + .5) / N, h = hs[i]; y -= h;
-        const wScale = 1 + .038 * b * belly(v) + .018 * lag * chest(v);
-        const sway = v < .3 ? Math.sin(now / 900 + v * 3) * .006 * W * (.3 - v) / .3 * (still ? 0 : 1) : 0;
-        const w = W * wScale;
-        ctx.drawImage(from, 0, i * strip, sw, strip + .6, (W - w) / 2 + sway, y, w, h + .8);
+        const w = W * (1 + .038 * b * belly(v) + .018 * lag * chest(v));
+        const sway = v < .3 ? Math.sin(now / 900 + v * 3) * .006 * W * (.3 - v) / .3 * soft : 0;
+        ctx.drawImage(buf, 0, i * strip, W, strip + .6, (W - w) / 2 + sway, y, w, h + .8);
       }
       if (!shown) { shown = true; src.classList.add('gone'); }
-    }
-    requestAnimationFrame(frame);
+      cost = cost * .9 + (performance.now() - t0) * .1;
+      if (cost > 6 && N > 28) N = 28;          // slower phone: fewer slices
+      if (cost > 14 && now - born > 3000) giveUp(); // still struggling: never let breathing block taps
+    } catch (e) { giveUp(); }
   }
   requestAnimationFrame(frame);
 }

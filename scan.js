@@ -23,20 +23,25 @@
 
   // OCR often reads 0 as O when touching digits; same length so indexes stay valid.
   function fixO(s) {
-    return s.replace(/(?<=[\d.,])O(?=[\d.,]|\b)|\bO(?=[\d,]*\d)/g, '0');
+    // (no lookbehind: older iPhones can't read it)
+    return s.replace(/([\d.,])O(?=[\d.,]|\b)/g, '$10').replace(/([\d.,])O(?=[\d.,]|\b)/g, '$10').replace(/\bO(?=[\d,]*\d)/g, '0');
   }
 
   var NUM = '\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?';
   // Finds money-like numbers; skips dates, times, TIN/phone fragments, percents, long digit runs.
   function amounts(line) {
-    var re = new RegExp('(?:(?<![A-Za-z])(?:₱|PHP|P)\\s?)?(?<!\\d)(?<!\\d[-/:.,])(' + NUM + ')(?![\\d/:%]|-\\d|\\.\\d|,\\d)', 'gi');
+    var re = new RegExp('(?:(?:₱|PHP|P)\\s?)?(' + NUM + ')(?![\\d/:%]|-\\d|\\.\\d|,\\d)', 'gi');
     var s = fixO(line), out = [], m;
     while ((m = re.exec(s))) {
+      var numAt = m.index + m[0].length - m[1].length, start = m.index;
+      if (start < numAt && /[A-Za-z]/.test(s.charAt(start - 1) || '')) start = numAt; // "TOP 50": the P is part of a word
+      if (/\d/.test(s.charAt(numAt - 1) || '')) continue;
+      if (/\d[-\/:.,]/.test(s.slice(Math.max(0, numAt - 2), numAt))) continue;
       var raw = m[1];
       var digits = raw.replace(/\D/g, '');
       if (raw.indexOf('.') < 0 && digits.length > 7) continue;
       if (/^0\d{3,}$/.test(raw)) continue; // 0917... phone-ish
-      out.push({ v: parseFloat(raw.replace(/,/g, '')), start: m.index, end: m.index + m[0].length });
+      out.push({ v: parseFloat(raw.replace(/,/g, '')), start: start, end: m.index + m[0].length });
     }
     return out;
   }
