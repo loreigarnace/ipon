@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Ipon">
+<meta name="theme-color" content="#fbf7f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17140f" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<title>Ipon</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="screen" aria-live="polite"></main>
+
+<nav class="tabs" aria-label="Screens">
+  <button data-go="today" class="tab"><span class="ti">◐</span>Today</button>
+  <button data-go="plan" class="tab"><span class="ti">☑</span>Plan</button>
+  <button data-go="log" class="tab add" aria-label="Log a spend"><span>+</span></button>
+  <button data-go="owed" class="tab"><span class="ti">⇄</span>Owed</button>
+  <button data-go="settings" class="tab"><span class="ti">⚙</span>Me</button>
+</nav>
+
+<div id="toast" role="status"></div>
+<script src="vendor/jsQR.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

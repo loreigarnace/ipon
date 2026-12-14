@@ -1,0 +1,488 @@
+'use strict';
+/* Ipon money tracker. Two modes:
+ *  - local: everything in IndexedDB on this phone (backup file in Settings)
+ *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
+ * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
+
+const VERSION = '1.0.0';
+const $ = (s, el = document) => el.querySelector(s);
+const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+const peso = n => fmtPeso.format(Number(n) || 0);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const todayYmd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+const addDays = (ymd, k) => { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); };
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join('');
+const niceDate = ymd => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+
+const DEFAULT_LISTS = {
+  categories: ['Food & coffee', 'Groceries & stores', 'Rides & delivery', 'Shopping', 'Bills & utilities', 'Health', 'Fun & travel', 'Gifts & occasions', 'Cash & other'],
+  types: ['Mine', 'Family', 'Fronted', 'One-off', 'Payback', 'Income', 'Transfer'],
+  people: ['Papa', 'Mom', 'Others'],
+  accounts: ['Cash', 'GCash', 'Maya']
+};
+const IN_TYPES = ['Income', 'Payback'];
+const WHO_TYPES = ['Fronted', 'Payback', 'Family'];
+const ICON = { 'Food & coffee': '☕', 'Groceries & stores': '🛒', 'Rides & delivery': '🛵', Shopping: '🛍', Dogs: '🐶', 'Gifts & occasions': '🎁',
+  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '🔁', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾' };
+
+// ---------------- storage ----------------
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('ipon.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { localStorage.setItem('ipon.' + k, JSON.stringify(v)); },
+  del(k) { localStorage.removeItem('ipon.' + k); }
+};
+let S = LS.get('settings', { mode: null, name: '', limit: 1000, familyBudget: 0, outfit: 'barong', lastAccount: '', lists: DEFAULT_LISTS });
+const saveSettings = () => LS.set('settings', S);
+
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('ipon', 1);
+    r.onupgradeneeded = () => { const d = r.result; ['tx', 'plan', 'owed', 'bills'].forEach(n => d.objectStoreNames.contains(n) || d.createObjectStore(n, { keyPath: 'id' })); d.objectStoreNames.contains('quiet') || d.createObjectStore('quiet', { keyPath: 'date' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return dbp;
+}
+async function dbAll(store) { const d = await db(); return new Promise((res, rej) => { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function dbPut(store, obj) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function dbDel(store, id) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).delete(id); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function dbClear(store) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).clear(); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+
+// ---------------- Ipon's mood (same rule as the sheet script) ----------------
+function mood(days, today, limit, quiet, since) {
+  since = since || '0000';
+  const q = {}; (quiet || []).forEach(d => { q[d] = 1; });
+  const t = days[today] || { mine: 0, n: 0 };
+  if (t.mine > limit) return { mood: 'sad', streak: 0 };
+  let missed = 0, d = addDays(today, -1);
+  while (missed < 7 && d >= since && days[d] && days[d].n === 0 && !q[d]) { missed++; d = addDays(d, -1); }
+  if (missed >= 2) return { mood: 'scruffy', missed };
+  let streak = (t.n > 0 || q[today]) ? 1 : 0; d = addDays(today, -1);
+  while (days[d] && (days[d].n > 0 || q[d]) && days[d].mine <= limit) { streak++; d = addDays(d, -1); }
+  if (t.mine >= 0.8 * limit) return { mood: 'worried', streak };
+  if (streak >= 7) return { mood: 'glowup', streak };
+  if (streak >= 3) return { mood: 'proud', streak };
+  return { mood: 'happy', streak };
+}
+function dayStats(tx, from, to) {
+  const days = {};
+  for (let d = from; d <= to; d = addDays(d, 1)) days[d] = { mine: 0, family: 0, n: 0 };
+  tx.forEach(r => { const s = days[r.date]; if (!s) return; s.n++; if (r.type === 'Mine') s.mine += +r.out || 0; if (r.type === 'Family') s.family += +r.out || 0; });
+  return days;
+}
+
+// ---------------- the model every screen draws from ----------------
+async function model() {
+  const today = todayYmd(), month = today.slice(0, 7);
+  if (S.mode === 'sheet') {
+    const c = LS.get('cache', null);
+    const queue = LS.get('queue', []);
+    const pendingLogs = queue.filter(x => x.kind === 'log').map(x => ({ ...x.body, what: x.body.description, in: +x.body.in || 0, out: +x.body.out || 0, pending: true }));
+    const base = c || { today, limit: S.limit || 1000, todayRows: [], days: {}, quiet: [], month: { byCategory: {}, family: 0 }, plan: null, fronted: null, bills: null, lists: S.lists, partner: null };
+    const days = JSON.parse(JSON.stringify(base.days || {}));
+    for (let d = addDays(today, -30); d <= today; d = addDays(d, 1)) days[d] = days[d] || { mine: 0, family: 0, n: 0 };
+    const byCat = { ...(base.month && base.month.key === month ? base.month.byCategory : {}) };
+    let family = base.month && base.month.key === month ? base.month.family : 0;
+    pendingLogs.forEach(r => {
+      if (days[r.date]) { days[r.date].n++; if (r.type === 'Mine') days[r.date].mine += r.out; if (r.type === 'Family') days[r.date].family += r.out; }
+      if (r.date.slice(0, 7) === month) { if (r.type === 'Mine') byCat[r.category || 'Other'] = (byCat[r.category || 'Other'] || 0) + r.out; if (r.type === 'Family') family += r.out; }
+    });
+    const quiet = [...(base.quiet || []), ...queue.filter(x => x.kind === 'quiet').map(x => x.body.date)];
+    const plan = base.plan ? JSON.parse(JSON.stringify(base.plan)) : null;
+    if (plan) queue.filter(x => x.kind === 'tick').forEach(x => plan.sections.forEach(s => s.items.forEach(i => { if (i.row === x.body.row) i.paid = x.body.paid; })));
+    const rows = (base.today === today ? base.todayRows : []).concat(pendingLogs.filter(r => r.date === today));
+    const limit = base.limit || 1000;
+    return { today, limit, todayRows: rows, days, quiet, month: { byCategory: byCat, family }, plan, fronted: base.fronted, bills: base.bills,
+             lists: base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, partner: base.partner,
+             updated: c && c.now, waiting: queue.length, ...mood(days, today, limit, quiet) };
+  }
+  const tx = await dbAll('tx');
+  const days = dayStats(tx, addDays(today, -30), today);
+  const byCat = {}; let family = 0;
+  tx.forEach(r => { if (r.date.slice(0, 7) !== month) return; if (r.type === 'Mine') byCat[r.category || 'Other'] = (byCat[r.category || 'Other'] || 0) + (+r.out || 0); if (r.type === 'Family') family += +r.out || 0; });
+  const quiet = (await dbAll('quiet')).map(q => q.date);
+  const planItems = await dbAll('plan');
+  const secs = {};
+  planItems.sort((a, b) => a.made - b.made).forEach(i => { (secs[i.section || 'Plan'] = secs[i.section || 'Plan'] || []).push(i); });
+  const plan = { title: 'My plan', sections: Object.keys(secs).map(name => ({ name, items: secs[name] })), summary: [] };
+  const owed = await dbAll('owed'), bills = await dbAll('bills');
+  const limit = S.limit || 1000;
+  return { today, limit, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
+           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true,
+           ...mood(days, today, limit, quiet, S.started) };
+}
+function withFamily(l) { const t = l.types.slice(); if (t.indexOf('Family') < 0) t.splice(1, 0, 'Family'); return { ...l, types: t }; }
+function myGlimpse(m) { return { today: m.today, limit: m.limit, spent: (m.days[m.today] || {}).mine || 0, month: m.month.byCategory, family: m.month.family, mood: m.mood }; }
+
+// ---------------- network ----------------
+async function call(conn, body) {
+  const r = await fetch(conn.u, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, key: conn.k }), redirect: 'follow', cache: 'no-store' });
+  const t = await r.text();
+  if (t.trim() === 'SKIP') throw Object.assign(new Error('The sheet did not accept this phone. Connect again from the sheet.'), { auth: true });
+  return JSON.parse(t);
+}
+let syncing = false;
+async function sync() {
+  if (syncing || !navigator.onLine) return;
+  syncing = true;
+  try {
+    if (S.mode === 'sheet' && S.conn) {
+      let q = LS.get('queue', []);
+      while (q.length) {
+        const item = q[0];
+        const r = await call(S.conn, item.body);
+        if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { toast('Could not send: ' + (r.error || 'unknown')); }
+        q = LS.get('queue', []).filter(x => x.id !== item.id); LS.set('queue', q);
+      }
+      const s = await call(S.conn, { action: 'summary' });
+      if (s.ok) LS.set('cache', s);
+    }
+    if (S.partnerConn) {
+      const m = await model();
+      const r = await call(S.partnerConn, { action: 'glimpse_put', glimpse: myGlimpse(m) });
+      if (r.ok) LS.set('partnerGlimpse', r.glimpse);
+    }
+  } catch (e) {
+    if (e.auth) toast(e.message);
+  } finally { syncing = false; }
+  render(true);
+}
+function enqueue(kind, body) { const q = LS.get('queue', []); q.push({ id: uid(), kind, body }); LS.set('queue', q); sync(); }
+
+// ---------------- Ipon on screen ----------------
+const ART = {
+  happy: { img: 'ipon/01-hero.jpg', loop: 'ipon/v01-idle.mp4', furry: true },
+  proud: { img: 'ipon/02-proud.jpg', loop: 'ipon/v04-proud.mp4', furry: true },
+  worried: { img: 'ipon/03-worried.jpg' },
+  scruffy: { img: 'ipon/04-scruffy.jpg' },
+  sad: { img: 'ipon/05-bald.jpg', loop: 'ipon/v06-sad.mp4' },
+  glowup: { img: 'ipon/06-barong.jpg' }
+};
+function art(m) { const a = { ...ART[m] }; if (m === 'glowup' && S.outfit === 'filipiniana') a.img = 'ipon/07-filipiniana.jpg'; return a; }
+function bubble(m) {
+  const left = m.limit - ((m.days[m.today] || {}).mine || 0);
+  return {
+    happy: m.todayRows.length ? "Nice, we're on track today." : 'Hi! Tell me what you spend today.',
+    proud: m.streak + ' good days in a row! Look at my fluff.',
+    worried: 'Careful, only ' + peso(Math.max(0, left)) + ' left today.',
+    scruffy: 'I missed you... log what you spent?',
+    sad: "We went over today. Tomorrow's a fresh start.",
+    glowup: 'A whole week on track! I dressed up for you.'
+  }[m.mood];
+}
+let pendingClip = null;
+function stageHtml(m) {
+  const a = art(m.mood);
+  const media = a.loop
+    ? `<video id="ipon" src="${a.loop}" poster="${a.img}" autoplay muted loop playsinline webkit-playsinline preload="auto"></video>`
+    : `<img id="ipon" class="breathe" src="${a.img}" alt="">`;
+  return `<div class="stage" id="stage" role="img" aria-label="Ipon is ${m.mood}">${media}</div><div class="bubble">${esc(bubble(m))}</div>`;
+}
+function playClip(src) {
+  const st = $('#stage'); if (!st) return;
+  const cur = $('#ipon', st);
+  const v = document.createElement('video');
+  Object.assign(v, { src, muted: true, playsInline: true, autoplay: true });
+  v.setAttribute('playsinline', ''); v.style.zIndex = 1;
+  st.appendChild(v);
+  if (cur) cur.style.visibility = 'hidden';
+  v.onended = () => { v.remove(); if (cur) cur.style.visibility = ''; };
+  v.play().catch(() => v.onended());
+}
+
+// ---------------- screens ----------------
+let route = 'today';
+async function render(keepScroll) {
+  if (!S.mode) return renderWelcome();
+  const m = await model();
+  const y = window.scrollY;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
+  const fn = { today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
+  if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
+  $('#screen').innerHTML = fn(m);
+  bind(m);
+  if (keepScroll) window.scrollTo(0, y);
+  if (route === 'today' && pendingClip && m.mood !== 'sad') { const c = pendingClip; pendingClip = null; setTimeout(() => playClip(c), 300); }
+}
+
+function viewToday(m) {
+  const spent = (m.days[m.today] || {}).mine || 0, pct = Math.min(100, spent / m.limit * 100);
+  const cls = spent > m.limit ? 'bad' : pct >= 80 ? 'warn' : '';
+  const quietToday = m.quiet.indexOf(m.today) >= 0;
+  const p = m.partner;
+  return `
+  <h1>Today <span class="muted" style="font-size:15px;font-weight:500">${esc(niceDate(m.today))}</span></h1>
+  ${stageHtml(m)}
+  <div class="card" style="margin-top:12px">
+    <div class="muted">Spent today</div>
+    <div class="row" style="align-items:baseline"><span class="big">${peso(spent)}</span><span class="muted num">of ${peso(m.limit)}</span></div>
+    <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
+    <div class="num" style="font-weight:600;${spent > m.limit ? 'color:var(--bad)' : ''}">${spent > m.limit ? 'Over by ' + peso(spent - m.limit) : peso(m.limit - spent) + ' left'}</div>
+    <div class="muted" style="font-size:13px;margin-top:4px">One-offs, fronted and transfers don't count.</div>
+  </div>
+  ${!m.todayRows.length && !quietToday ? `<button class="btn ghost" data-act="quiet">I spent nothing today</button>` : ''}
+  <div class="card row"><div><div class="muted">Family this month</div><div style="font-size:24px;font-weight:700" class="num">${peso(m.month.family)}</div></div>
+    ${S.familyBudget ? `<div class="muted num">of ${peso(S.familyBudget)}</div>` : ''}</div>
+  ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:54px;height:54px;border-radius:16px;mix-blend-mode:multiply;background:var(--stage)">
+    <div class="grow" style="flex:1"><div><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>
+    <span class="pill">${esc(p.mood || '')}</span></div>` : ''}
+  <h2>Today's entries</h2>
+  <div class="card" style="padding:4px 14px">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}</div>
+  ${syncLine(m)}`;
+}
+function rowHtml(r) {
+  const inA = +r.in || 0, out = +r.out || 0;
+  return `<div class="item"><div class="dot">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
+    <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
+    <div class="s">${esc([r.account, r.category, r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div></div>
+    <div class="num" style="font-weight:650;${inA ? 'color:var(--good)' : ''}">${inA ? '+' + peso(inA) : '−' + peso(out)}</div>
+    ${r.pending ? '<span class="pill">waiting</span>' : ''}</div>`;
+}
+function syncLine(m) {
+  if (m.local) return `<p class="muted" style="text-align:center;font-size:13px">Saved on this phone only.</p>`;
+  const w = m.waiting ? `${m.waiting} waiting to send${navigator.onLine ? '' : ' (offline)'}` : '';
+  const u = m.updated ? 'Updated ' + ago(m.updated) : 'Not synced yet';
+  return `<p class="muted" style="text-align:center;font-size:13px">${esc([w, u].filter(Boolean).join(' · '))}</p>`;
+}
+function ago(iso) { const s = (Date.now() - new Date(iso)) / 1000; return s < 90 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : new Date(iso).toLocaleDateString('en-PH'); }
+
+// log form state survives re-renders
+let F = null;
+function newForm(m) { return { amt: '', type: 'Mine', cat: '', acct: S.lastAccount || m.lists.accounts[0] || 'Cash', who: '', what: '', date: m.today }; }
+function usageSort(list, key) { const u = LS.get('usage', {})[key] || {}; return list.slice().sort((a, b) => (u[b] || 0) - (u[a] || 0)); }
+function viewLog(m) {
+  F = F || newForm(m);
+  const cats = usageSort(m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c)), 'cat');
+  const accts = usageSort(m.lists.accounts, 'acct');
+  const types = m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types;
+  const chip = (group, v, on) => `<button class="chip ${on ? 'on' : ''}" data-chip="${group}" data-v="${esc(v)}">${group === 'cat' && ICON[v] ? ICON[v] + ' ' : ''}${esc(v)}</button>`;
+  const isIn = IN_TYPES.indexOf(F.type) >= 0;
+  return `
+  <h1>Log</h1>
+  <div class="amount" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
+  <div class="label">Type</div><div class="chips">${types.map(t => chip('type', t, F.type === t)).join('')}</div>
+  ${WHO_TYPES.indexOf(F.type) >= 0 ? `<div class="label">Who</div><div class="chips">${m.lists.people.map(p => chip('who', p, F.who === p)).join('')}</div>` : ''}
+  ${isIn || F.type === 'Transfer' ? '' : `<div class="label">For</div><div class="chips">${cats.map(c => chip('cat', c, F.cat === c)).join('')}</div>`}
+  <div class="label">From</div><div class="chips">${accts.map(a => chip('acct', a, F.acct === a)).join('')}</div>
+  <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
+  <input id="what" placeholder="What was it? (optional)" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
+  <div class="seg" style="margin-top:10px"><button data-date="${m.today}" class="${F.date === m.today ? 'on' : ''}">Today</button><button data-date="${addDays(m.today, -1)}" class="${F.date !== m.today ? 'on' : ''}">Yesterday</button></div>
+  <button class="btn" data-act="save">Save</button>`;
+}
+function viewPlan(m) {
+  const p = m.plan;
+  if (!p) return `<h1>Plan</h1><div class="card muted">Your plan shows here once the sheet has synced.</div>`;
+  const secs = p.sections.map(s => `<h2>${esc(s.name || 'Plan')}</h2><div class="card" style="padding:4px 14px">${s.items.map(i => {
+    const tick = i.paid !== null && i.paid !== undefined && !i.total;
+    return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : '<span style="width:28px"></span>'}
+      <div class="grow"><div class="t" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
+      <div class="num" style="${i.total ? 'font-weight:700' : ''}">${peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
+  }).join('')}</div>`).join('');
+  const sum = p.summary.length ? `<h2>If the plan holds</h2><div class="card" style="padding:4px 14px">${p.summary.map(s => {
+    const key = /^savings at the end/i.test(s.label);
+    return `<div class="item ${key ? 'hl' : ''}" style="${key ? 'border-radius:14px;padding-left:10px;padding-right:10px' : ''}"><div class="grow"><div style="${key ? 'font-weight:700' : ''}">${esc(s.label)}</div></div><div class="num" style="font-weight:${key ? 750 : 500};${key ? 'font-size:20px' : ''}">${peso(s.amount)}</div></div>`;
+  }).join('')}</div>` : '';
+  const add = m.local ? `<h2>Add to plan</h2><div class="card"><input id="pItem" placeholder="Item (like Rent)"><div class="row" style="margin-top:8px"><input id="pAmt" inputmode="decimal" placeholder="Amount"><input id="pSec" placeholder="Group (optional)"></div><button class="btn" style="margin-top:10px" data-act="addPlan">Add</button></div>` : '';
+  return `<h1>${esc(p.title || 'Plan')}</h1>${sum}${secs}${add}`;
+}
+function viewOwed(m) {
+  const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
+  const bills = m.bills && m.bills.dueSoon || [], coming = m.fronted && m.fronted.coming || [];
+  const list = (arr, f) => arr.length ? arr.map(f).join('') : `<div class="item muted">Nothing here.</div>`;
+  return `<h1>Owed</h1>
+  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${peso(x.amount)}</div></div>`)}</div>` : ''}
+  ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
+    <input id="oName" placeholder="Name or bill"><div class="row" style="margin-top:8px"><input id="oAmt" inputmode="decimal" placeholder="Amount"><input id="oNote" placeholder="Note or due date"></div>
+    <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
+}
+function viewSettings(m) {
+  const sheet = S.mode === 'sheet';
+  return `<h1>Me</h1>
+  <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
+    ${sheet ? `<div class="label">Daily limit</div><div class="muted">${peso(m.limit)}, from the plan tab in your sheet</div>`
+            : `<div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(S.limit)}">`}
+    <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
+    <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
+    <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>
+    <button class="btn ghost" data-act="saveSettings">Save</button></div>
+  <h2>Where your money lives</h2>
+  <div class="card">${sheet ? `<div>Connected to your Google Sheet.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</div>
+      <button class="btn ghost" data-act="syncNow">Sync now</button><div style="height:8px"></div><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
+    : `<div>On this phone only.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">Deleting the app deletes your data, so make a backup now and then.</div>
+      <button class="btn ghost" data-act="backup">Save a backup file</button><div style="height:8px"></div>
+      <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label>`}</div>
+  <h2>Partner</h2>
+  <div class="card">${m.partner ? `<div><b>${esc(m.partner.name)}</b> shares a glimpse with you.</div>` : '<div class="muted">No partner glimpse yet.</div>'}
+    ${sheet ? `<div class="muted" style="font-size:14px;margin-top:8px">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</div>`
+            : S.partnerConn ? `<div style="height:10px"></div><button class="btn ghost" data-act="unpair">Stop sharing</button>`
+            : `<div class="muted" style="font-size:14px;margin:8px 0 10px">Your partner shows you a code from their sheet. Scan it to swap glimpses: totals and Ipon only, never your entries.</div><button class="btn ghost" data-act="pair">Scan partner's code</button>`}</div>
+  ${!sheet ? `<h2>Your lists</h2><div class="card"><div class="label" style="margin-top:0">Accounts</div><input id="lAcc" value="${esc(S.lists.accounts.join(', '))}">
+    <div class="label">Categories</div><textarea id="lCat" rows="3">${esc(S.lists.categories.join(', '))}</textarea>
+    <div class="label">People</div><input id="lPeo" value="${esc(S.lists.people.join(', '))}"><button class="btn ghost" style="margin-top:10px" data-act="saveLists">Save lists</button></div>` : ''}
+  <p class="muted" style="text-align:center;font-size:12px">Ipon ${VERSION}</p>`;
+}
+function renderWelcome() {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('on'));
+  $('#screen').innerHTML = `<h1>Hi, I'm Ipon!</h1>
+  <div class="stage"><video src="ipon/v01-idle.mp4" poster="ipon/01-hero.jpg" autoplay muted loop playsinline></video></div><div class="bubble">I grow fluffier when you log and stay on budget.</div>
+  <h2>Where should your money live?</h2>
+  <button class="card" style="width:100%;text-align:left" data-act="startLocal"><b>On this phone</b><div class="muted" style="font-size:14px;margin-top:4px">Easiest. No account, works offline. Only you see it.</div></button>
+  <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>`;
+  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go('today'); } else scan('owner'); };
+}
+
+// ---------------- actions ----------------
+function bind(m) {
+  const sc = $('#screen');
+  sc.onclick = async e => {
+    const t = e.target.closest('button,[data-act]'); if (!t) return;
+    if (t.id === 'stage' || t.closest('#stage')) return;
+    if (t.dataset.key) return key(t.dataset.key);
+    if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
+    if (t.dataset.date) { F.date = t.dataset.date; F.what = $('#what').value; return render(); }
+    if (t.dataset.tick) return tick(m, t.dataset.tick, t.dataset.item);
+    if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
+    if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
+    if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
+    const act = t.dataset.act;
+    if (act === 'save') return saveEntry(m);
+    if (act === 'quiet') {
+      if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
+      pendingClip = art('happy').furry ? 'ipon/v02-happy.mp4' : null; toast('Logged a no-spend day. Ipon is proud.'); return render();
+    }
+    if (act === 'saveSettings') {
+      S.name = $('#sName').value.trim(); if ($('#sLimit')) S.limit = Math.max(1, +$('#sLimit').value || 1000); S.familyBudget = +$('#sFam').value || 0;
+      saveSettings(); toast('Saved'); return render(true);
+    }
+    if (act === 'saveLists') {
+      const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
+      S.lists = { ...S.lists, accounts: sp($('#lAcc').value), categories: sp($('#lCat').value), people: sp($('#lPeo').value) }; saveSettings(); toast('Lists saved'); return;
+    }
+    if (act === 'syncNow') { toast('Syncing…'); return sync(); }
+    if (act === 'disconnect') { if (confirm('Disconnect this phone from your sheet? Your sheet keeps everything.')) { ['cache', 'queue'].forEach(LS.del); delete S.conn; S.mode = null; saveSettings(); render(); } return; }
+    if (act === 'pair') return scan('partner');
+    if (act === 'unpair') { delete S.partnerConn; LS.del('partnerGlimpse'); saveSettings(); return render(true); }
+    if (act === 'backup') return backup();
+    if (act === 'addPlan') {
+      const item = $('#pItem').value.trim(), amount = +$('#pAmt').value || 0; if (!item) return;
+      await dbPut('plan', { id: uid(), item, amount, section: $('#pSec').value.trim() || 'Plan', paid: false, made: Date.now() }); return render(true);
+    }
+    if (act === 'addOwed') {
+      const kind = sc.querySelector('[data-owekind].on').dataset.owekind, name = $('#oName').value.trim(), amount = +$('#oAmt').value || 0, note = $('#oNote').value.trim(); if (!name) return;
+      await dbPut(kind, kind === 'owed' ? { id: uid(), person: name, owes: amount, note } : { id: uid(), item: name, amount, due: note }); return render(true);
+    }
+  };
+  const st = $('#stage');
+  if (st) st.onclick = () => { if (art(m.mood).furry) playClip('ipon/v03-twist.mp4'); };
+  const rs = $('#restore'); if (rs) rs.onchange = () => restore(rs.files[0]);
+}
+function key(k) {
+  let a = F.amt;
+  if (k === '⌫') a = a.slice(0, -1);
+  else if (k === '.') { if (a.indexOf('.') < 0) a = (a || '0') + '.'; }
+  else if (!(a.indexOf('.') >= 0 && a.split('.')[1].length >= 2) && a.replace('.', '').length < 8) a = (a === '0' ? '' : a) + k;
+  F.amt = a;
+  const isIn = IN_TYPES.indexOf(F.type) >= 0;
+  $('#amt').innerHTML = a ? (isIn ? '+' : '') + '₱' + esc(Number(a.replace(/\.$/, '')).toLocaleString('en-PH', { maximumFractionDigits: 2 })) + (a.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>';
+}
+async function saveEntry(m) {
+  F.what = $('#what').value.trim();
+  const amount = Math.round((+F.amt || 0) * 100) / 100;
+  if (!(amount > 0)) return toast('Type an amount first');
+  const isIn = IN_TYPES.indexOf(F.type) >= 0;
+  const cat = isIn ? (F.type === 'Payback' ? 'Payback' : 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
+  const cid = uid();
+  const entry = { date: F.date, account: F.acct, description: F.what || cat || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who: F.who, note: '' };
+  if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
+  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
+  const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
+  S.lastAccount = F.acct; saveSettings();
+  toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : ''));
+  F = null; pendingClip = 'ipon/v02-happy.mp4';
+  if (S.partnerConn) setTimeout(sync, 500);
+  go('today');
+}
+async function tick(m, id, item) {
+  if (m.local) { const all = await dbAll('plan'); const it = all.find(x => x.id === id); if (it) { it.paid = !it.paid; await dbPut('plan', it); } return render(true); }
+  const row = +id; let cur = false;
+  m.plan.sections.forEach(s => s.items.forEach(i => { if (i.row === row) cur = !!i.paid; }));
+  enqueue('tick', { action: 'tick', row, item, paid: !cur }); render(true);
+}
+async function backup() {
+  const data = { app: 'ipon', version: VERSION, made: new Date().toISOString(), settings: { ...S, conn: undefined, partnerConn: undefined } };
+  for (const s of ['tx', 'plan', 'owed', 'bills', 'quiet']) data[s] = await dbAll(s);
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const name = 'ipon-backup-' + todayYmd() + '.json';
+  const file = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function restore(file) {
+  if (!file) return;
+  try {
+    const d = JSON.parse(await file.text());
+    if (d.app !== 'ipon') throw new Error('not an Ipon backup');
+    if (!confirm('Replace what is on this phone with the backup from ' + (d.made || '').slice(0, 10) + '?')) return;
+    for (const s of ['tx', 'plan', 'owed', 'bills', 'quiet']) { await dbClear(s); for (const o of d[s] || []) await dbPut(s, o); }
+    S = { ...S, ...d.settings, mode: 'local' }; saveSettings(); toast('Backup restored'); render();
+  } catch (e) { toast('That file is not an Ipon backup'); }
+}
+
+// ---------------- QR scanning (inside the installed app) ----------------
+async function scan(role) {
+  const ov = document.createElement('div'); ov.className = 'scan';
+  ov.innerHTML = `<video playsinline muted></video><div class="frame"></div><button>Cancel</button>`;
+  document.body.appendChild(ov);
+  let stream = null, done = false;
+  const stop = () => { done = true; if (stream) stream.getTracks().forEach(t => t.stop()); ov.remove(); };
+  ov.querySelector('button').onclick = stop;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (e) { stop(); return toast('Camera blocked. Allow the camera for this app in Settings.'); }
+  const v = ov.querySelector('video'); v.srcObject = stream; await v.play();
+  const c = document.createElement('canvas'), ctx = c.getContext('2d', { willReadFrequently: true });
+  const tickScan = async () => {
+    if (done) return;
+    if (v.videoWidth) {
+      const w = 480, h = Math.round(v.videoHeight / v.videoWidth * w); c.width = w; c.height = h; ctx.drawImage(v, 0, 0, w, h);
+      const q = window.jsQR && jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+      if (q && q.data) {
+        let p = null; try { p = JSON.parse(q.data); } catch (e) {}
+        if (p && p.mt === 1 && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(p.u) && typeof p.k === 'string' && p.k.length >= 32) {
+          stop();
+          if (p.r !== role) return toast(role === 'owner' ? "That's a partner code. Use Connect my phone in your sheet." : "That's a connect code, not a partner code.");
+          return connected({ u: p.u, k: p.k }, role);
+        }
+      }
+    }
+    requestAnimationFrame(tickScan);
+  };
+  tickScan();
+}
+async function connected(conn, role) {
+  toast('Checking…');
+  try {
+    const r = await call(conn, { action: 'ping' });
+    if (!r.ok || r.role !== role) throw new Error('bad');
+    if (role === 'owner') { S.mode = 'sheet'; S.conn = conn; LS.del('cache'); }
+    else S.partnerConn = conn;
+    saveSettings(); toast(role === 'owner' ? 'Connected to your sheet' : 'Sharing glimpses with your partner');
+    go('today'); sync();
+  } catch (e) { toast('Could not connect. Check your signal and scan again.'); }
+}
+
+// ---------------- shell ----------------
+let toastT = null;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
+function go(r) { route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); }
+document.querySelector('.tabs').onclick = e => { const b = e.target.closest('[data-go]'); if (b && S.mode) { if (b.dataset.go === 'log') F = null; go(b.dataset.go); } };
+window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r && r !== route) go(r); });
+window.addEventListener('online', sync);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { render(true); sync(); } });
+setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 120000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
+route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'plan', 'owed', 'settings'].includes(route)) route = 'today';
+render(); sync();
