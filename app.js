@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -198,7 +198,10 @@ const easeIO = x => .5 - .5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
 function startBreath() {
   const cv = $('#ipon'), src = $('#ipsrc'); if (!cv || !src || cv.dataset.on) return;
   cv.dataset.on = 1;
-  const ctx = cv.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ctx = cv.getContext('2d'), soft = matchMedia('(prefers-reduced-motion: reduce)').matches ? .5 : 1, still = false;
+  const born = performance.now();
+  let pic = null; // the still picture, used when the video can't play (Low Power Mode)
+  if (src.tagName === 'VIDEO') { pic = new Image(); pic.src = src.getAttribute('poster'); src.play().catch(() => {}); }
   let cyc = { t0: performance.now(), P: 4100, d: 1 }, lag = 0, last = performance.now(), shown = false;
   const N = 110, belly = v => Math.exp(-(((v - .6) / .17) ** 2)), chest = v => Math.exp(-(((v - .4) / .15) ** 2));
   function breath(now) {
@@ -211,12 +214,14 @@ function startBreath() {
     if (!cv.isConnected) return;
     const dt = now - last; last = now;
     if (document.hidden) return requestAnimationFrame(frame);
-    const sw = src.videoWidth || src.naturalWidth, sh = src.videoHeight || src.naturalHeight;
-    const ready = sw && (src.tagName === 'IMG' ? src.complete : src.readyState >= 2);
+    let from = src;
+    if (src.tagName === 'VIDEO' && (src.readyState < 2 || (src.paused && now - born > 800))) from = pic && pic.complete && pic.naturalWidth ? pic : null;
+    const sw = from ? (from.videoWidth || from.naturalWidth) : 0, sh = from ? (from.videoHeight || from.naturalHeight) : 0;
+    const ready = !!sw;
     if (ready) {
       const dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-      const b = still ? 0 : breath(now); lag += (b - lag) * (1 - Math.exp(-dt / 220)); // the head follows a beat later
+      const b = breath(now) * soft; lag += (b - lag) * (1 - Math.exp(-dt / 220)); // the head follows a beat later
       ctx.clearRect(0, 0, W, H);
       const strip = sh / N, base = H / N, hs = [];
       for (let i = 0; i < N; i++) { const v = (i + .5) / N; hs.push(v > .86 ? base : base * (1 + .042 * (b * belly(v) * .7 + lag * chest(v) * .6))); }
@@ -226,7 +231,7 @@ function startBreath() {
         const wScale = 1 + .038 * b * belly(v) + .018 * lag * chest(v);
         const sway = v < .3 ? Math.sin(now / 900 + v * 3) * .006 * W * (.3 - v) / .3 * (still ? 0 : 1) : 0;
         const w = W * wScale;
-        ctx.drawImage(src, 0, i * strip, sw, strip + .6, (W - w) / 2 + sway, y, w, h + .8);
+        ctx.drawImage(from, 0, i * strip, sw, strip + .6, (W - w) / 2 + sway, y, w, h + .8);
       }
       if (!shown) { shown = true; src.classList.add('gone'); }
     }
@@ -675,7 +680,12 @@ window.addEventListener('hashchange', () => { const r = location.hash.slice(1); 
 window.addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { render(true); sync(); } });
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 120000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // get updates on the next open: check for a new version, and reload once when it takes over
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !sessionStorage.getItem('ipon.reloaded')) { sessionStorage.setItem('ipon.reloaded', 1); location.reload(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update(); }); }).catch(() => {});
+}
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings'].includes(route)) route = 'today';
 render(); sync();
