@@ -29,8 +29,8 @@ input, select, textarea { font: inherit; color: var(--ink); background: var(--ca
 /* Ipon */
 .stage { position: relative; background: radial-gradient(circle at 50% 45%, #fff 0, var(--stage) 70%); border-radius: 28px; overflow: hidden; aspect-ratio: 1 / .78; }
 .stage img, .stage video { position: absolute; left: 14%; top: 4%; width: 72%; height: 92%; object-fit: contain; mix-blend-mode: multiply; }
-.stage img, .stage video { animation: breathe 3.4s ease-in-out infinite; transform-origin: 50% 92%; will-change: transform; }
-@keyframes breathe { 0%, 100% { transform: scale(1, 1); } 45% { transform: scale(1.025, 1.035); } }
+.stage canvas.ipcv { position: absolute; left: 14%; top: 4%; width: 72%; height: 92%; mix-blend-mode: multiply; }
+.stage .ipsrc.gone { opacity: 0; }
 .bubble { position: relative; margin: 10px 6px 0; background: var(--card); color: var(--ink); border-radius: 16px; padding: 9px 13px; font-size: 14px; box-shadow: var(--shadow); text-align: center; }
 .bubble::before { content: ""; position: absolute; top: -6px; left: 50%; width: 12px; height: 12px; background: inherit; transform: translateX(-50%) rotate(45deg); border-radius: 2px; }
 

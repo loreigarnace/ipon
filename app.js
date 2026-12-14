@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -188,10 +188,51 @@ function levelUp() {
 }
 function stageHtml(m) {
   const a = art(m.mood);
-  const media = a.loop
-    ? `<video id="ipon" src="${a.loop}" poster="${a.img}" autoplay muted loop playsinline webkit-playsinline preload="auto"></video>`
-    : `<img id="ipon" class="breathe" src="${a.img}" alt="">`;
+  const media = (a.loop
+    ? `<video id="ipsrc" class="ipsrc" src="${a.loop}" poster="${a.img}" autoplay muted loop playsinline webkit-playsinline preload="auto"></video>`
+    : `<img id="ipsrc" class="ipsrc" src="${a.img}" alt="">`) + `<canvas id="ipon" class="ipcv" aria-hidden="true"></canvas>`;
   return `<div class="stage" id="stage" role="img" aria-label="Ipon is ${m.mood}">${media}<span class="lv">Lv ${pendingLevel ? Math.max(0, xp() - 1) : xp()}</span></div><div class="bubble">${esc(bubble(m))}</div>`;
+}
+// ---- breathing: Ipon is redrawn in thin slices so the belly swells, the head follows, the paws stay put
+const easeIO = x => .5 - .5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
+function startBreath() {
+  const cv = $('#ipon'), src = $('#ipsrc'); if (!cv || !src || cv.dataset.on) return;
+  cv.dataset.on = 1;
+  const ctx = cv.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let cyc = { t0: performance.now(), P: 4100, d: 1 }, lag = 0, last = performance.now(), shown = false;
+  const N = 110, belly = v => Math.exp(-(((v - .6) / .17) ** 2)), chest = v => Math.exp(-(((v - .4) / .15) ** 2));
+  function breath(now) {
+    let u = (now - cyc.t0) / cyc.P;
+    if (u >= 1) { cyc = { t0: now, P: 3600 + Math.random() * 1100, d: .85 + Math.random() * .25 }; u = 0; }
+    const b = u < .4 ? easeIO(u / .4) : u < .47 ? 1 : u < .9 ? 1 - easeIO((u - .47) / .43) : 0; // in, hold, out, rest
+    return b * cyc.d;
+  }
+  function frame(now) {
+    if (!cv.isConnected) return;
+    const dt = now - last; last = now;
+    if (document.hidden) return requestAnimationFrame(frame);
+    const sw = src.videoWidth || src.naturalWidth, sh = src.videoHeight || src.naturalHeight;
+    const ready = sw && (src.tagName === 'IMG' ? src.complete : src.readyState >= 2);
+    if (ready) {
+      const dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      const b = still ? 0 : breath(now); lag += (b - lag) * (1 - Math.exp(-dt / 220)); // the head follows a beat later
+      ctx.clearRect(0, 0, W, H);
+      const strip = sh / N, base = H / N, hs = [];
+      for (let i = 0; i < N; i++) { const v = (i + .5) / N; hs.push(v > .86 ? base : base * (1 + .042 * (b * belly(v) * .7 + lag * chest(v) * .6))); }
+      let y = H;
+      for (let i = N - 1; i >= 0; i--) {
+        const v = (i + .5) / N, h = hs[i]; y -= h;
+        const wScale = 1 + .038 * b * belly(v) + .018 * lag * chest(v);
+        const sway = v < .3 ? Math.sin(now / 900 + v * 3) * .006 * W * (.3 - v) / .3 * (still ? 0 : 1) : 0;
+        const w = W * wScale;
+        ctx.drawImage(src, 0, i * strip, sw, strip + .6, (W - w) / 2 + sway, y, w, h + .8);
+      }
+      if (!shown) { shown = true; src.classList.add('gone'); }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
 }
 function playClip(src) {
   const st = $('#stage'); if (!st) return;
@@ -216,6 +257,7 @@ async function render(keepScroll) {
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
   $('#screen').innerHTML = fn(m);
   bind(m);
+  startBreath();
   if (keepScroll) window.scrollTo(0, y);
   if (route === 'today' && pendingClip && m.mood !== 'sad') { const c = pendingClip; pendingClip = null; setTimeout(() => playClip(c), 300); }
   if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
