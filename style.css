@@ -127,3 +127,13 @@ body.welcome .tabs { display: none; }
 #screen #what { padding: 10px 12px; }
 #screen .pad { gap: 6px; } #screen .pad .key { padding: 0; height: clamp(40px, 6.4vh, 56px); }
 #screen .amount { font-size: clamp(36px, 6vh, 48px); }
+.outside { display: flex; justify-content: space-between; align-items: baseline; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.outside span { color: var(--soft); } .outside b { font-size: 17px; }
+.mrow { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0 2px; border-top: 1px solid var(--line); margin-top: 8px; }
+.mrow span { color: var(--soft); font-size: 15px; } .mrow b { font-size: 17px; font-weight: 650; }
+.accts { margin-top: 8px; } .accts .row { padding: 7px 0; border-top: 1px solid var(--line); font-size: 15px; } .accts .row span:first-child { color: var(--soft); }
+.setbal { width: 100%; text-align: left; display: flex; align-items: center; gap: 12px; } .setbal > div { flex: 1; } .chev { font-size: 26px; color: var(--soft); }
+.balrow { display: flex; align-items: center; gap: 12px; padding: 4px 0; } .balrow span { flex: 1; font-weight: 600; } .balrow input { width: 52%; text-align: right; }
+.item.tap { cursor: pointer; } .item.tap:active { background: var(--line); border-radius: 12px; }
+.btn.danger { color: var(--bad); }
+.stage.small { aspect-ratio: 1 / .55; }

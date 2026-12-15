@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -71,6 +71,25 @@ function dayStats(tx, from, to) {
   return days;
 }
 
+// ---------------- money maths (same rules as the sheet script) ----------------
+const SPEND_TYPES = { Mine: 1, Family: 1, 'One-off': 1, Fronted: 1 };
+function totalsOf(all, today, limit) {
+  const month = today.slice(0, 7);
+  let lastPay = '';
+  all.forEach(r => { if (r.type === 'Income' && +r.in > 0 && r.date <= today && r.date > lastPay) lastPay = r.date; });
+  const t = { monthMine: 0, monthSpent: 0, overDays: 0, overTotal: 0, lastPay, sincePay: 0 };
+  const byDay = {};
+  all.forEach(r => {
+    const out = +r.out || 0; if (r.date > today) return;
+    if (r.date.slice(0, 7) === month) { if (r.type === 'Mine') { t.monthMine += out; byDay[r.date] = (byDay[r.date] || 0) + out; } if (SPEND_TYPES[r.type]) t.monthSpent += out; }
+    if (lastPay && r.date >= lastPay && SPEND_TYPES[r.type]) t.sincePay += out;
+  });
+  Object.keys(byDay).forEach(d => { if (byDay[d] > limit) { t.overDays++; t.overTotal += byDay[d] - limit; } });
+  return t;
+}
+function acctSums(all) { const s = {}; all.forEach(r => { const a = r.account || 'Cash'; s[a] = (s[a] || 0) + (+r.in || 0) - (+r.out || 0); }); return s; }
+const daysIn = ymd => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7), 0)).getUTCDate();
+
 // ---------------- the model every screen draws from ----------------
 async function model() {
   const today = todayYmd(), month = today.slice(0, 7);
@@ -92,7 +111,16 @@ async function model() {
     if (plan) queue.filter(x => x.kind === 'tick').forEach(x => plan.sections.forEach(s => s.items.forEach(i => { if (i.row === x.body.row) i.paid = x.body.paid; })));
     const rows = (base.today === today ? base.todayRows : []).concat(pendingLogs.filter(r => r.date === today));
     const limit = base.limit || 1000;
-    return { today, limit, todayRows: rows, days, quiet, month: { byCategory: byCat, family }, plan, fronted: base.fronted, bills: base.bills,
+    const t0 = base.totals || totalsOf([], today, limit), totals = { ...t0 };
+    if (!base.totals || base.today !== today) Object.assign(totals, totalsOf(pendingLogs, today, limit), { lastPay: t0.lastPay });
+    else pendingLogs.forEach(r => {
+      if (r.date.slice(0, 7) === month) { if (r.type === 'Mine') totals.monthMine += r.out; if (SPEND_TYPES[r.type]) totals.monthSpent += r.out; }
+      if (r.type === 'Income' && r.in > 0 && r.date > (totals.lastPay || '')) { totals.lastPay = r.date; totals.sincePay = 0; }
+      if (totals.lastPay && r.date >= totals.lastPay && SPEND_TYPES[r.type]) totals.sincePay += r.out;
+    });
+    const pend = acctSums(pendingLogs);
+    const balances = (base.balances || []).map(b => ({ account: b.account, balance: b.balance + (pend[b.account] || 0) }));
+    return { today, limit, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted: base.fronted, bills: base.bills,
              lists: base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, partner: base.partner,
              updated: c && c.now, waiting: queue.length, ...mood(days, today, limit, quiet) };
   }
@@ -107,7 +135,9 @@ async function model() {
   const plan = { title: 'My plan', sections: Object.keys(secs).map(name => ({ name, items: secs[name] })), summary: [] };
   const owed = await dbAll('owed'), bills = await dbAll('bills');
   const limit = S.limit || 1000;
-  return { today, limit, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
+  const sums = acctSums(tx), bal = S.bal || {};
+  const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
+  return { today, limit, totals: totalsOf(tx, today, limit), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
            fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true,
            ...mood(days, today, limit, quiet, S.started) };
 }
@@ -218,7 +248,7 @@ function startBreath() {
     try {
       let from = src;
       if (src.tagName === 'VIDEO' && (src.readyState < 2 || (src.paused && now - born > 800))) from = pic && pic.complete && pic.naturalWidth ? pic : null;
-      if (!from) return;
+      if (!from || (from.tagName === 'IMG' && !(from.complete && from.naturalWidth))) return;
       const t0 = performance.now();
       const dpr = Math.min(1.5, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
       if (!W || !H) return;
@@ -259,22 +289,50 @@ function playClip(src) {
 let route = 'today';
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
-  document.body.classList.remove('welcome');
+  document.body.classList.toggle('welcome', route === 'intake');
   const m = await model();
   const y = window.scrollY;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
-  const fn = { history: viewHistory, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
+  if (route === 'intake') document.body.classList.add('welcome');
+  if (S.mode === 'local') LOCALSUMS = acctSums(await dbAll('tx'));
+  const fn = { intake: viewIntake, history: viewHistory, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
+  // keep what someone is typing on the setup screens when a sync redraws them
+  const typed = {};
+  if (keepScroll && (route === 'intake' || route === 'settings')) document.querySelectorAll('#screen input[id], #screen input[data-bal]').forEach(el => { if (el.type !== 'file') typed[el.id || 'b:' + el.dataset.bal] = el.value; });
+  ROWS = [];
   $('#screen').innerHTML = fn(m);
+  Object.keys(typed).forEach(k => { const el = k.startsWith('b:') ? document.querySelector(`[data-bal="${CSS.escape(k.slice(2))}"]`) : document.getElementById(k); if (el) el.value = typed[k]; });
   bind(m);
   startBreath();
   if (keepScroll) window.scrollTo(0, y);
+  if (GOTO) { const el = document.getElementById(GOTO); GOTO = ''; if (el) el.scrollIntoView({ block: 'start' }); }
   if (route === 'today' && pendingClip && m.mood !== 'sad') { const c = pendingClip; pendingClip = null; setTimeout(() => playClip(c), 300); }
   if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
 }
 
+function balanceCard(m) {
+  const b = m.balances || [];
+  if (!b.length) return `<button class="card setbal" data-go-in="settings" data-to="bal"><div><b>See your balance here</b><div class="muted" style="font-size:14px;margin-top:2px">Type what's in each account once. Every entry after that updates it.</div></div><span class="chev">›</span></button>`;
+  const total = b.reduce((t, x) => t + x.balance, 0);
+  return `<div class="card"><div class="muted">Your balance</div><div class="big num" style="${total < 0 ? 'color:var(--bad)' : ''}">${peso(total)}</div>
+    <div class="accts">${b.slice().sort((x, y) => y.balance - x.balance).map(x => `<div class="row"><span>${esc(x.account)}</span><span class="num" style="${x.balance < 0 ? 'color:var(--bad)' : ''}">${peso(x.balance)}</span></div>`).join('')}</div></div>`;
+}
+function monthCard(m) {
+  const t = m.totals || {}, budget = m.limit * daysIn(m.today), left = budget - (t.monthMine || 0);
+  const monthWord = new Date(m.today + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', timeZone: 'UTC' });
+  const payDay = t.lastPay ? new Date(t.lastPay + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
+  return `<div class="card"><div class="muted">${esc(monthWord)} so far</div>
+    <div class="row" style="align-items:baseline;margin-top:2px"><span style="font-size:26px;font-weight:750" class="num">${peso(t.monthSpent || 0)}</span><span class="muted" style="font-size:14px">spent in all</span></div>
+    <div class="mrow"><span>Your daily spending</span><b class="num">${peso(t.monthMine || 0)}</b></div>
+    <div class="mrow"><span>Budget left this month</span><b class="num" style="${left < 0 ? 'color:var(--bad)' : 'color:var(--good)'}">${left < 0 ? '−' + peso(-left) : peso(left)}</b></div>
+    ${t.overTotal > 0 ? `<div class="mrow"><span>Spent beyond your budget</span><b class="num" style="color:var(--bad)">${peso(t.overTotal)}</b></div><div class="muted" style="font-size:13px">On ${t.overDays} day${t.overDays === 1 ? '' : 's'} this month. It comes out of the budget left above.</div>` : ''}
+    ${t.lastPay ? `<div class="mrow"><span>Since your pay on ${esc(payDay)}</span><b class="num">${peso(t.sincePay || 0)}</b></div>` : ''}
+  </div>`;
+}
 function viewToday(m) {
   const spent = (m.days[m.today] || {}).mine || 0, pct = Math.min(100, spent / m.limit * 100);
+  const outside = m.todayRows.filter(r => r.type === 'Family' || r.type === 'One-off' || r.type === 'Fronted').reduce((t, r) => t + (+r.out || 0), 0);
   const cls = spent > m.limit ? 'bad' : pct >= 80 ? 'warn' : '';
   const quietToday = m.quiet.indexOf(m.today) >= 0;
   const p = m.partner;
@@ -286,9 +344,13 @@ function viewToday(m) {
     <div class="row" style="align-items:baseline"><span class="big">${peso(spent)}</span><span class="muted num">of ${peso(m.limit)}</span></div>
     <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
     <div class="num" style="font-weight:600;${spent > m.limit ? 'color:var(--bad)' : ''}">${spent > m.limit ? 'Over by ' + peso(spent - m.limit) : peso(m.limit - spent) + ' left'}</div>
-    <div class="muted" style="font-size:13px;margin-top:4px">One-offs, fronted and transfers don't count.</div>
+    ${outside ? `<div class="outside"><span>Spent outside your budget today</span><b class="num">${peso(outside)}</b></div>
+      <div class="muted" style="font-size:13px;margin-top:2px">Family, one-offs and money you paid for others. It still leaves your balance.</div>`
+      : `<div class="muted" style="font-size:13px;margin-top:4px">One-offs, family, fronted and transfers don't count here.</div>`}
   </div>
   ${!m.todayRows.length && !quietToday ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
+  ${balanceCard(m)}
+  ${monthCard(m)}
   <div class="card row"><div><div class="muted">Family this month</div><div style="font-size:24px;font-weight:700" class="num">${peso(m.month.family)}</div></div>
     ${S.familyBudget ? `<div class="muted num">of ${peso(S.familyBudget)}</div>` : ''}</div>
   ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:54px;height:54px;border-radius:16px;mix-blend-mode:multiply;background:var(--stage)">
@@ -298,9 +360,10 @@ function viewToday(m) {
   <div class="card" style="padding:4px 14px">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}</div>
   ${syncLine(m)}`;
 }
+let ROWS = [];
 function rowHtml(r) {
-  const inA = +r.in || 0, out = +r.out || 0;
-  return `<div class="item"><div class="dot">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
+  const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1;
+  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
     <div class="s">${esc([r.account, r.category, r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div></div>
     <div class="num" style="font-weight:650;${inA ? 'color:var(--good)' : ''}">${inA ? '+' + peso(inA) : '−' + peso(out)}</div>
@@ -332,8 +395,13 @@ function viewLog(m) {
   const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
   const cats = isIn ? inCats(m) : usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat');
   const accts = usageSort(m.lists.accounts, 'acct');
+  const ed = F.edit;
   const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(m.today, -i));
-  const dayName = (d, i) => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(d);
+  if (days.indexOf(F.date) < 0) days.push(F.date);
+  if (F.type && types.indexOf(F.type) < 0) types.push(F.type);
+  if (F.cat && cats.indexOf(F.cat) < 0) cats.unshift(F.cat);
+  if (F.acct && accts.indexOf(F.acct) < 0) accts.unshift(F.acct);
+  const dayName = (d, i) => d === m.today ? 'Today' : d === addDays(m.today, -1) ? 'Yesterday' : niceDate(d);
   const pick = (field, label, opts, cur, shown) => `<label class="pick"><span>${label}</span><b class="${cur ? '' : 'muted'}">${esc(shown || cur || 'Pick one')}</b>
     <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
   const tiles = [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
@@ -343,14 +411,15 @@ function viewLog(m) {
     tiles.push(pick('who', F.type === 'Payback' ? 'Who paid you' : F.type === 'Family' ? 'For who' : 'Who', [['', 'Pick one'], ...m.lists.people.map(p => [p, p])], F.who));
   tiles.push(pick('acct', isIn ? 'Into' : F.type === 'Transfer' ? 'From' : 'Paid from', accts.map(a => [a, a]), F.acct));
   tiles.push(pick('date', 'When', days.map((d, i) => [d, dayName(d, i)]), F.date, dayName(F.date, days.indexOf(F.date))));
-  return `
+  return `${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn ? '' : 'on'}">Money out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">Money in</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Scan a receipt or list">📷</button></div>
   <div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
   <div class="picks">${tiles.join('')}</div>
   <input id="what" placeholder="${isIn ? 'Note, like who it was from (optional)' : 'What was it? (optional)'}" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
-  <button class="btn ${isIn ? 'good' : ''}" data-act="save">${isIn ? 'Save money in' : 'Save'}</button>`;
+  <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isIn ? 'Save money in' : 'Save'}</button>
+  ${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
 }
 let HM = null; const HLOAD = {};
 const monthName = k => new Date(k + '-15T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -420,11 +489,23 @@ function viewScan(m) {
 function viewPlan(m) {
   const p = m.plan;
   if (!p) return `<h1>Plan</h1><div class="card muted">Your plan shows here once the sheet has synced.</div>`;
+  const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
+  const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  p.sections.forEach(s => {
+    const out = []; let pend = null;
+    s.items.forEach(i => {
+      if (isUsd(i) && !i.total) { pend = i; return; }
+      if (pend && !i.total) { i = { ...i, note: [i.note, usdTxt(pend.amount) + ' in US dollars'].filter(Boolean).join(' · ') }; pend = null; }
+      out.push(i);
+    });
+    if (pend) out.push({ ...pend, dollars: true });
+    s.items = out;
+  });
   const secs = p.sections.map(s => `<h2>${esc(s.name || 'Plan')}</h2><div class="card" style="padding:4px 14px">${s.items.map(i => {
     const tick = i.paid !== null && i.paid !== undefined && !i.total;
     return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : '<span style="width:28px"></span>'}
       <div class="grow"><div class="t" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
-      <div class="num" style="${i.total ? 'font-weight:700' : ''}">${peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
+      <div class="num" style="${i.total ? 'font-weight:700' : ''}">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
   }).join('')}</div>`).join('');
   const sum = p.summary.length ? `<h2>If the plan holds</h2><div class="card" style="padding:4px 14px">${p.summary.map(s => {
     const key = /^savings at the end/i.test(s.label);
@@ -440,7 +521,7 @@ function viewOwed(m) {
   return `<h1>Owed</h1>
   <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   <h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
-  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${peso(x.amount)}</div></div>`)}</div>` : ''}
+  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
     <input id="oName" placeholder="Name or bill"><div class="row" style="margin-top:8px"><input id="oAmt" inputmode="decimal" placeholder="Amount"><input id="oNote" placeholder="Note or due date"></div>
     <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
@@ -449,12 +530,15 @@ function viewSettings(m) {
   const sheet = S.mode === 'sheet';
   return `<h1>Me</h1>
   <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
-    ${sheet ? `<div class="label">Daily limit</div><div class="muted">${peso(m.limit)}, from the plan tab in your sheet</div>`
-            : `<div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(S.limit)}">`}
+    <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
+    ${sheet ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Saved into the Daily limit line of your sheet's plan.</div>` : ''}
     <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
     <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>
     <button class="btn ghost" data-act="saveSettings">Save</button></div>
+  <h2 id="bal">Account balances</h2>
+  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin:6px 2px 10px">Type what's in each account now. After that, every entry you log moves it. Leave one blank to stop tracking it.</div>
+    <button class="btn ghost" data-act="saveBal">Save balances</button></div>
   <h2>Where your money lives</h2>
   <div class="card">${sheet ? `<div>Connected to your Google Sheet.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</div>
       <button class="btn ghost" data-act="syncNow">Sync now</button><div style="height:8px"></div><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
@@ -475,6 +559,60 @@ function viewSettings(m) {
   ${listEditor('categories', 'What you spend on', 'Groups for your spending, like Food or Rides.', 'Like School')}
   ${listEditor('people', 'People you lend to or spend on', "Only asked when it's money you lent, money paid back to you, or family spending.", 'Like Tita Baby')}` : ''}
   <p class="muted" style="text-align:center;font-size:12px">Ipon ${VERSION}</p>`;
+}
+let GOTO = '';
+function readProfile(m) {
+  S.name = $('#sName').value.trim(); S.familyBudget = +$('#sFam').value || 0;
+  const lim = Math.round((+$('#sLimit').value || 0) * 100) / 100;
+  if (lim > 0 && lim !== m.limit) {
+    if (S.mode === 'sheet') { enqueue('limit', { action: 'set_limit', limit: lim }); const c = LS.get('cache', null); if (c) { c.limit = lim; LS.set('cache', c); } }
+    S.limit = lim;
+  }
+  saveSettings();
+}
+function balanceInputs(m) {
+  const set = {}; (m.balances || []).forEach(b => { set[b.account] = b.balance; });
+  const accts = m.lists.accounts.slice(); Object.keys(set).forEach(a => { if (accts.indexOf(a) < 0) accts.push(a); });
+  return accts.map(a => `<label class="balrow"><span>${esc(a)}</span><input data-bal="${esc(a)}" inputmode="decimal" placeholder="₱0" value="${a in set ? Math.round(set[a] * 100) / 100 : ''}"></label>`).join('');
+}
+function saveBalances(m, quiet) {
+  const had = {}; (m.balances || []).forEach(b => { had[b.account] = b.balance; });
+  let n = 0;
+  document.querySelectorAll('[data-bal]').forEach(el => {
+    const a = el.dataset.bal, raw = el.value.replace(/[₱,\s]/g, ''), v = Math.round(+raw * 100) / 100;
+    const clear = raw === '' && a in had, change = raw !== '' && isFinite(v) && v !== had[a];
+    if (!clear && !change) return;
+    n++;
+    if (S.mode === 'sheet') {
+      enqueue('bal', clear ? { action: 'set_balance', account: a, clear: true } : { action: 'set_balance', account: a, amount: v });
+      const c = LS.get('cache', null); if (c) { c.balances = (c.balances || []).filter(b => b.account !== a); if (!clear) c.balances.push({ account: a, balance: v - (acctSums(LS.get('queue', []).filter(x => x.kind === 'log').map(x => x.body))[a] || 0) }); LS.set('cache', c); }
+    } else {
+      S.bal = S.bal || {};
+      if (clear) delete S.bal[a];
+      else S.bal[a] = v - (LOCALSUMS[a] || 0);
+    }
+  });
+  saveSettings();
+  if (!quiet) { toast(n ? 'Balances saved' : 'Nothing changed'); render(true); }
+}
+let LOCALSUMS = {};
+function viewIntake(m) {
+  return `<h1>Let's set you up</h1>
+  <div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
+  <div class="bubble">Tell me a little about you. You can change all of this later in Me.</div>
+  <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Like Wei" autocomplete="given-name">
+    <div class="label">How much can you spend a day?</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. Family, one-offs and bills don't count here.</div>
+    <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
+    <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
+    <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div></div>
+  <h2>What's in your accounts now? (optional)</h2>
+  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin-top:6px">So Ipon can show your balance. Skip any you don't want to track.</div></div>
+  <button class="btn" data-act="intakeDone">Start</button>`;
+}
+function finishIntake(m) {
+  readProfile(m); saveBalances(m, true);
+  S.profileDone = true; saveSettings(); go('today');
 }
 function pushConn() { return S.mode === 'sheet' ? S.conn : S.partnerConn; }
 function remindCard() {
@@ -515,7 +653,7 @@ function renderWelcome() {
   <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>
   <p class="muted" style="text-align:center;font-size:13px">You can change this later in Me.</p>`;
   startBreath();
-  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go('today'); } else scan('owner'); };
+  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go(S.profileDone ? 'today' : 'intake'); } else scan('owner'); };
 }
 
 // ---------------- actions ----------------
@@ -528,7 +666,7 @@ function bind(m) {
     render();
   };
   sc.onclick = async e => {
-    const t = e.target.closest('button,[data-act]'); if (!t) return;
+    const t = e.target.closest('button,[data-act]'); if (!t || t.tagName === 'LABEL') return;
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
@@ -540,7 +678,7 @@ function bind(m) {
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
     if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
-    if (t.dataset.goIn) { if (t.dataset.goIn === 'history') HM = null; return go(t.dataset.goIn); }
+    if (t.dataset.goIn) { if (t.dataset.goIn === 'history') HM = null; GOTO = t.dataset.to || ''; return go(t.dataset.goIn); }
     if (t.dataset.hm) { HM = addMonth(HM, +t.dataset.hm); return render(); }
     if (t.dataset.sdel) { scanKeep(); SC.res.splice(+t.dataset.sdel, 1); return render(true); }
     const act = t.dataset.act;
@@ -563,15 +701,17 @@ function bind(m) {
       for (const x of rows) await commitEntry({ out: Math.round(+x.amount * 100) / 100, description: x.what, category: x.category, account: S.lastAccount, note: 'Scanned list' });
       toast('Added ' + rows.length + ' entries'); SC = { kind: 'list', text: '', res: null }; gainXp(rows.length); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
     }
-    if (act === 'save') { if (+F.amt > 0) ding(); return saveEntry(m); }
+    if (act === 'save') { if (+F.amt > 0 && !F.edit) ding(); return saveEntry(m); }
+    if (act === 'edit') return editRow(ROWS[+t.dataset.i]);
+    if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
+    if (act === 'deleteEntry') return deleteEdit(F.edit);
+    if (act === 'saveBal') return saveBalances(m);
+    if (act === 'intakeDone') return finishIntake(m);
     if (act === 'quiet') {
       if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
       ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
-    if (act === 'saveSettings') {
-      S.name = $('#sName').value.trim(); if ($('#sLimit')) S.limit = Math.max(1, +$('#sLimit').value || 1000); S.familyBudget = +$('#sFam').value || 0;
-      saveSettings(); toast('Saved'); return render(true);
-    }
+    if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
     if (act === 'saveLists') {
       const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
       S.lists = { ...S.lists, accounts: sp($('#lAcc').value), categories: sp($('#lCat').value), people: sp($('#lPeo').value) }; saveSettings(); toast('Lists saved'); return;
@@ -615,8 +755,10 @@ async function saveEntry(m) {
   if (!(amount > 0)) return toast('Type an amount first');
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
   const cat = isIn ? (F.type === 'Payback' ? 'Payback' : F.cat || 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
+  const entry = { date: F.date, account: F.acct, description: F.what || cat || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who: WHO_TYPES.indexOf(F.type) >= 0 ? F.who : '' };
+  if (F.edit) return saveEdit(F.edit, entry);
+  entry.note = '';
   const cid = uid();
-  const entry = { date: F.date, account: F.acct, description: F.what || cat || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who: F.who, note: '' };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
@@ -625,6 +767,32 @@ async function saveEntry(m) {
   F = null; pendingClip = 'ipon/v02-happy.mp4'; gainXp(1);
   if (S.partnerConn) setTimeout(sync, 500);
   go('today');
+}
+// Edits: the sheet finds the row by its Log ID, or by date + amount + description; the phone shows the change at once.
+function patchRows(r, entry) {
+  const same = x => (r.id && x.id === r.id && (!r.row || x.row === r.row)) || (!r.id && x.row === r.row && x.date === r.date && (+x.in || 0) === (+r.in || 0) && (+x.out || 0) === (+r.out || 0));
+  const fix = list => list.map(x => same(x) ? (entry ? { ...x, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 } : null) : x).filter(Boolean);
+  const c = LS.get('cache', null); if (c) { c.todayRows = fix(c.todayRows || []).filter(x => x.date === c.today); LS.set('cache', c); }
+  const h = LS.get('hist', {}); Object.keys(h).forEach(k => { h[k].rows = fix(h[k].rows); h[k].at = 0; }); LS.set('hist', h);
+}
+async function saveEdit(r, entry) {
+  if (S.mode === 'sheet') {
+    enqueue('edit', { action: 'edit', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what }, ...entry });
+    patchRows(r, entry);
+  } else await dbPut('tx', { ...r, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 });
+  const back = F.back || 'today'; F = null; toast('Updated'); go(back);
+}
+async function deleteEdit(r) {
+  if (!confirm('Delete this entry? This removes it from ' + (S.mode === 'sheet' ? 'your sheet.' : 'this phone.'))) return;
+  if (S.mode === 'sheet') { enqueue('delete', { action: 'delete', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what } }); patchRows(r, null); }
+  else await dbDel('tx', r.id);
+  const back = F.back || 'today'; F = null; toast('Deleted'); go(back);
+}
+function editRow(r) {
+  if (r.pending) return toast('Still sending this one. Try again in a moment.');
+  if (S.mode === 'sheet' && !r.row) return toast('Sync first, then try again.');
+  F = { amt: String(+r.in || +r.out || ''), type: r.type || 'Mine', cat: r.category || '', acct: r.account || 'Cash', who: r.who || '', what: r.what || r.description || '', date: r.date, edit: r, back: route };
+  go('log');
 }
 async function commitEntry(e) {
   const cid = uid();
@@ -699,7 +867,7 @@ async function connected(conn, role) {
     if (role === 'owner') { S.mode = 'sheet'; S.conn = conn; LS.del('cache'); }
     else S.partnerConn = conn;
     saveSettings(); toast(role === 'owner' ? 'Connected to your sheet' : 'Sharing glimpses with your partner');
-    go('today'); sync();
+    go(role === 'owner' && !S.profileDone ? 'intake' : 'today'); sync();
   } catch (e) { toast('Could not connect. Check your signal and scan again.'); }
 }
 
@@ -720,5 +888,6 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update(); }); }).catch(() => {});
 }
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
-route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings'].includes(route)) route = 'today';
+if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
+route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
 render(); sync();
