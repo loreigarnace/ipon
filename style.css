@@ -142,3 +142,7 @@ body.welcome .tabs { display: none; }
 .credit.on { color: var(--accent); border-color: currentColor; }
 textarea.notes { resize: none; min-height: 44px; line-height: 1.35; }
 .item .s.note { font-style: italic; margin-top: 1px; }
+
+.paybtn { text-align: left; padding: 0; color: inherit; font: inherit; }
+.paybtn .t { white-space: normal; }
+details.spent { margin-top: 8px; } details.spent summary { color: var(--accent); font-weight: 600; font-size: 15px; padding: 10px 0; cursor: pointer; }
