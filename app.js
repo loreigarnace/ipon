@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -33,6 +33,22 @@ const LS = {
 };
 let S = LS.get('settings', { mode: null, name: '', limit: 1000, familyBudget: 0, outfit: 'barong', lastAccount: '', lists: DEFAULT_LISTS });
 const saveSettings = () => LS.set('settings', S);
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // ask the iPhone never to clear Ipon's storage
+// In sheet mode the name and family budget are also kept in the sheet, so they come back if the phone loses them.
+let profT = 0;
+function pushProfile() {
+  if (S.mode !== 'sheet') return;
+  clearTimeout(profT);
+  profT = setTimeout(() => { const q = LS.get('queue', []).filter(x => x.kind !== 'profile'); q.push({ id: uid(), kind: 'profile', body: { action: 'set_profile', name: S.name || '', familyBudget: S.familyBudget || 0 } }); LS.set('queue', q); sync(); }, 1200);
+}
+function mergeProfile(p) {
+  if (!p) { if (S.name || S.familyBudget) pushProfile(); return; }
+  let ch = false;
+  if (!S.name && p.name) { S.name = p.name; ch = true; }
+  if (!S.familyBudget && p.familyBudget) { S.familyBudget = p.familyBudget; ch = true; }
+  if (ch) saveSettings();
+  else if ((S.name || '') !== (p.name || '') || (S.familyBudget || 0) !== (p.familyBudget || 0)) pushProfile();
+}
 
 let dbp = null;
 function db() {
@@ -175,7 +191,7 @@ async function sync() {
         LS.set('queue', q);
       }
       const s = await call(S.conn, { action: 'summary' });
-      if (s.ok) LS.set('cache', s);
+      if (s.ok) { LS.set('cache', s); if ('profile' in s) mergeProfile(s.profile); }
     }
     if (S.partnerConn) {
       const m = await model();
@@ -309,7 +325,7 @@ async function render(keepScroll) {
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
   // keep what someone is typing on the setup screens when a sync redraws them
   const typed = {};
-  if (keepScroll && (route === 'intake' || route === 'settings')) document.querySelectorAll('#screen input[id], #screen input[data-bal]').forEach(el => { if (el.type !== 'file') typed[el.id || 'b:' + el.dataset.bal] = el.value; });
+  if (keepScroll && (route === 'intake' || route === 'settings')) document.querySelectorAll('#screen input[id], #screen input[data-bal]').forEach(el => { if (el.type !== 'file' && el.value !== el.defaultValue) typed[el.id || 'b:' + el.dataset.bal] = el.value; }); // only what you typed
   ROWS = [];
   $('#screen').innerHTML = fn(m);
   Object.keys(typed).forEach(k => { const el = k.startsWith('b:') ? document.querySelector(`[data-bal="${CSS.escape(k.slice(2))}"]`) : document.getElementById(k); if (el) el.value = typed[k]; });
@@ -470,7 +486,7 @@ function viewHistory(m) {
     <div class="muted" style="font-size:13px;margin:0 4px">${h.rows.length} entries</div>
     ${list || '<div class="card muted">Nothing logged this month.</div>'}`;
 }
-const SHOT_READY = false; // on once the on-phone text reader is in vendor/tesseract
+const SHOT_READY = true; // on once the on-phone text reader is in vendor/tesseract
 let SC = { kind: SHOT_READY ? 'shot' : 'receipt', text: '', res: null };
 function viewScan(m) {
   const cats = m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c));
@@ -587,7 +603,7 @@ function viewSettings(m) {
 }
 let GOTO = '';
 function readProfile(m) {
-  S.name = $('#sName').value.trim(); S.familyBudget = +$('#sFam').value || 0;
+  S.name = $('#sName').value.trim(); S.familyBudget = +$('#sFam').value || 0; pushProfile();
   const lim = Math.round((+$('#sLimit').value || 0) * 100) / 100;
   if (lim > 0 && lim !== m.limit) {
     if (S.mode === 'sheet') enqueue('limit', { action: 'set_limit', limit: lim });
@@ -689,8 +705,8 @@ function renderWelcome() {
 function bind(m) {
   const sc = $('#screen');
   sc.oninput = e => { const t = e.target; // name and family budget save as you type
-    if (t.id === 'sName') { S.name = t.value.trim(); saveSettings(); }
-    if (t.id === 'sFam') { S.familyBudget = +t.value || 0; saveSettings(); } };
+    if (t.id === 'sName') { S.name = t.value.trim(); saveSettings(); pushProfile(); }
+    if (t.id === 'sFam') { S.familyBudget = +t.value || 0; saveSettings(); pushProfile(); } };
   sc.onchange = e => {
     const t = e.target;
     if (t.id === 'sLimit' && route === 'settings') { readProfile(m); return toast('Daily limit saved'); }
