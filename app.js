@@ -4,10 +4,11 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.10.1';
+const VERSION = '1.11.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
-const peso = n => fmtPeso.format(Number(n) || 0);
+const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
+const peso0 = n => peso(Math.round(Number(n) || 0)); // totals read easier without cents
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const todayYmd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 const addDays = (ymd, k) => { const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + k); return d.toISOString().slice(0, 10); };
@@ -332,7 +333,9 @@ function playClip(src) {
 }
 
 // ---------------- screens ----------------
-let route = 'today';
+let route = 'today', OPEN = {}; // which folded rows are open
+const fold = (id, title, val, body, small) => `<details class="fold" id="${id}" data-d="${id}"><summary><span class="grow">${title}${small ? `<small>${small}</small>` : ''}</span>${val ? `<b class="num">${val}</b>` : ''}</summary><div class="inner">${body}</div></details>`;
+const line = (l, v, color) => `<div class="mrow"><span>${l}</span><b class="num"${color ? ` style="color:var(--${color})"` : ''}>${v}</b></div>`;
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
   document.body.classList.toggle('welcome', route === 'intake');
@@ -349,6 +352,8 @@ async function render(keepScroll) {
   ROWS = [];
   $('#screen').innerHTML = fn(m);
   Object.keys(typed).forEach(k => { const el = k.startsWith('b:') ? document.querySelector(`[data-bal="${CSS.escape(k.slice(2))}"]`) : document.getElementById(k); if (el) el.value = typed[k]; });
+  if (GOTO) OPEN[GOTO] = 1;
+  document.querySelectorAll('#screen details[data-d]').forEach(d => { d.open = !!OPEN[d.dataset.d]; d.ontoggle = () => { if (d.open) OPEN[d.dataset.d] = 1; else delete OPEN[d.dataset.d]; }; });
   bind(m);
   startBreath();
   if (keepScroll) window.scrollTo(0, y);
@@ -357,78 +362,56 @@ async function render(keepScroll) {
   if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
 }
 
-function balanceCard(m) {
-  const b = m.balances || [];
-  if (!b.length) return `<button class="card setbal" data-go-in="settings" data-to="bal"><div><b>See your balance here</b><div class="muted" style="font-size:14px;margin-top:2px">Type what's in each account once. Every entry after that updates it.</div></div><span class="chev">›</span></button>`;
-  const own = b.filter(x => !isCredit(x.account)), cr = b.filter(x => isCredit(x.account));
-  const total = own.reduce((t, x) => t + x.balance, 0), owe = cr.reduce((t, x) => t + Math.max(0, -x.balance), 0);
-  const red = v => v < 0 ? 'color:var(--bad)' : '', keep = live(m.budget, m.today) && +m.budget.keep || 0, hold = keep && +m.budget.hold || 0;
-  return `<div class="card"><div class="muted">Your balance</div><div class="big num" style="${red(total)}">${peso(total)}</div>
-    <div class="accts">${own.slice().sort((x, y) => y.balance - x.balance).map(x => `<div class="row"><span>${esc(x.account)}</span><span class="num" style="${red(x.balance)}">${peso(x.balance)}</span></div>`).join('')}
-    ${cr.map(x => `<div class="row"><span>${esc(x.account)} <span class="muted" style="font-size:13px">you owe</span></span><span class="num" style="${x.balance < 0 ? 'color:var(--bad)' : ''}">${peso(Math.max(0, -x.balance))}</span></div>`).join('')}</div>
-    ${keep ? `<div class="mrow"><span>Savings, not for spending</span><b class="num">${peso(keep)}</b></div>${hold ? `<div class="mrow"><span>Company money</span><b class="num">${peso(hold)}</b></div>` : ''}<div class="mrow"><span>Allowed to spend${owe > 0 ? ', after what you owe' : ''}</span><b class="num" style="${red(total - owe - keep - hold)}">${peso(total - owe - keep - hold)}</b></div>`
-      : owe > 0 ? `<div class="mrow"><span>Left after paying what you owe</span><b class="num" style="${red(total - owe)}">${peso(total - owe)}</b></div>` : ''}</div>`;
+function moneyOf(m) { // what is in the accounts, and what is owed on cards
+  const b = m.balances || [], own = b.filter(x => !isCredit(x.account)), cr = b.filter(x => isCredit(x.account));
+  return { any: !!b.length, own: own.slice().sort((x, y) => y.balance - x.balance), cr, total: own.reduce((t, x) => t + x.balance, 0), owe: cr.reduce((t, x) => t + Math.max(0, -x.balance), 0) };
+}
+function accountsFold(m) {
+  const b = moneyOf(m);
+  if (!b.any) return `<button class="linkrow" data-go-in="settings" data-to="bal"><span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
+  return fold('accts', 'My accounts', peso0(b.total), b.own.map(x => line(esc(x.account), peso(x.balance), x.balance < 0 ? 'bad' : '')).join('') + b.cr.map(x => line(esc(x.account) + ', you owe', peso(Math.max(0, -x.balance)), x.balance < 0 ? 'bad' : '')).join('') + `<button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button>`, b.owe > 0 ? 'You owe ' + peso0(b.owe) + ' on cards' : '');
 }
 const shortDay = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-function monthCard(m) {
-  const t = m.totals || {}, ol = m.outlook; if (!t.budgetFrom) return '';
-  const end = addDays(t.budgetFrom, t.budgetLen - 1), set = live(m.budget, m.today) ? m.budget : null;
-  let budget = 0, ahead = 0; for (let d = t.budgetFrom; d <= end; d = addDays(d, 1)) { budget += m.limitOn(d); if (d >= m.today) ahead += m.limitOn(d); }
-  const left = budget - t.everyday, trips = (set && set.days || []).filter(x => x.from <= end && x.to >= t.budgetFrom);
-  const monthWord = new Date(m.today + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', timeZone: 'UTC' });
-  let overDays = 0, over = 0;
-  Object.keys(m.days).forEach(d => { if (d >= t.budgetFrom && d <= m.today && m.days[d].mine > m.limitOn(d)) { overDays++; over += m.days[d].mine - m.limitOn(d); } });
+function everydayCard(m) { // the top of Money when no savings are set yet
+  const t = m.totals || {}; if (!t.budgetFrom) return '';
+  const end = addDays(t.budgetFrom, t.budgetLen - 1); let budget = 0;
+  for (let d = t.budgetFrom; d <= end; d = addDays(d, 1)) budget += m.limitOn(d);
+  const left = budget - t.everyday;
+  return `<div class="card hero"><div class="muted">${left < 0 ? 'Over your everyday budget by' : 'Everyday budget left'}</div>
+    <div class="big num" style="color:var(--${left < 0 ? 'bad' : 'good'})">${peso0(Math.abs(left))}</div>
+    <div class="bar"><i class="${left < 0 ? 'bad' : ''}" style="width:${budget > 0 ? Math.max(0, Math.min(100, t.everyday / budget * 100)) : 0}%"></i></div>
+    <div class="muted">${peso0(t.everyday)} spent of ${peso0(budget)}, until ${esc(shortDay(end))}</div>
+    ${m.budget && m.budget.to < m.today ? `<button class="chip small" data-go-in="settings" data-to="dates" style="margin-top:10px">Your last budget ended. Set new dates</button>` : ''}</div>`;
+}
+function spentFold(m) {
+  const t = m.totals || {}; if (!t.budgetFrom) return '';
   const cats = Object.keys(t.byCat).filter(c => t.byCat[c] > 0.004).sort((a, b) => t.byCat[b] - t.byCat[a]);
-  return (ol ? `<div class="card"><div class="muted">You can spend a day until ${esc(shortDay(ol.end))}</div>
-    <div class="num" style="font-size:26px;font-weight:750;margin-top:2px;color:var(--${ol.free < 0 ? 'bad' : 'good'})">${peso(ol.perDay)}</div>
-    <div class="muted" style="font-size:13px">${perDayText(ol)}</div><button class="chip small" data-go-in="plan" style="margin-top:8px">See how it adds up</button></div>` : `<div class="card"><div class="muted">Everyday budget left</div>
-    <div class="num" style="font-size:26px;font-weight:750;margin-top:2px;color:var(--${left < 0 ? 'bad' : 'good'})">${left < 0 ? '−' + peso(-left) : peso(left)}</div>
-    <div class="bar"><i class="${left < 0 ? 'bad' : ''}" style="width:${Math.max(0, Math.min(100, t.everyday / budget * 100))}%"></i></div>
-    <div class="muted" style="font-size:13px">${peso(t.everyday)} spent of ${peso(budget)}. That is ${peso(m.limit)} a day, ${esc(shortDay(t.budgetFrom))} to ${esc(shortDay(end))}${trips.map(x => ', and ' + peso(x.limit) + ' a day for ' + esc(x.name || 'the trip') + ', ' + esc(shortDay(x.from)) + ' to ' + esc(shortDay(x.to))).join('')}.</div>
-    ${left > 0 && ahead > 0 ? `<div class="muted" style="font-size:13px;margin-top:4px">To last until then, keep normal days near ${peso(Math.floor(Math.min(1.5, left / ahead) * m.limit))}.</div>` : ''}
-    ${m.budget && m.budget.to < m.today ? `<button class="chip small" data-go-in="settings" style="margin-top:8px">Your last budget ended ${esc(shortDay(m.budget.to))}. Set new dates</button>` : ''}
-    ${over > 0 ? `<div class="mrow"><span>Over the daily limit on ${overDays} day${overDays === 1 ? '' : 's'}</span><b class="num" style="color:var(--bad)">${peso(over)}</b></div>` : ''}
-    <div class="muted" style="font-size:13px;margin-top:8px">Bills, subscriptions, dogs, gifts, taxes and family are not in this. They have their own budget.</div>
-  </div>`) + `
-  <div class="card"><div class="muted">All your spending in ${esc(monthWord)}</div>
-    <div class="num" style="font-size:26px;font-weight:750;margin-top:2px">${peso(t.own)}</div>
-    <div class="muted" style="font-size:13px">Everything since ${esc(shortDay(m.today.slice(0, 7) + '-01'))}, with bills, gifts and family.</div>
-    ${cats.length ? `<details class="spent"><summary>See what it went to</summary>${cats.map(c => `<div class="mrow"><span>${esc(c)}</span><b class="num">${peso(t.byCat[c])}</b></div>`).join('')}</details>` : ''}
-    ${t.lastPay ? `<div class="mrow"><span>Since money came in on ${esc(shortDay(t.lastPay))}</span><b class="num">${peso(t.sincePay)}</b></div>` : ''}
-    ${t.fronted > 0 ? `<div class="mrow"><span>Paid for others, not counted above</span><b class="num">${peso(t.fronted)}</b></div>` : ''}
-    ${t.job > 0 ? `<div class="mrow"><span>AI job costs, not counted above</span><b class="num">${peso(t.job)}</b></div>` : ''}
-  </div>`;
+  const word = new Date(m.today + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', timeZone: 'UTC' });
+  return fold('spent', 'Spent in ' + esc(word), peso0(t.own), (cats.map(c => line(esc(c), peso(t.byCat[c]))).join('') || '<div class="muted">Nothing yet.</div>')
+    + (t.fronted > 0 ? line('Paid for others, not in the total', peso(t.fronted)) : '') + (t.job > 0 ? line('AI job costs, not in the total', peso(t.job)) : '')
+    + `<button class="chip small" data-go-in="history">See every entry</button>`, 'Everything, with bills and gifts');
 }
 function viewToday(m) {
-  const lim = m.limitOn(m.today);
-  const spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
+  const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
   const outside = m.todayRows.filter(r => !everyday(r) && (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off' || r.type === 'Fronted')).reduce((t, r) => t + (+r.out || 0), 0);
-  const cls = spent > lim ? 'bad' : pct >= 80 ? 'warn' : '';
-  const quietToday = m.quiet.indexOf(m.today) >= 0;
-  const p = m.partner;
+  const over = spent > lim, p = m.partner, b = moneyOf(m);
   return `
   <h1>Today <span class="muted" style="font-size:15px;font-weight:500">${esc(niceDate(m.today))}</span></h1>
   ${stageHtml(m)}
-  <div class="card" style="margin-top:12px">
-    <div class="muted">Spent today</div>
-    <div class="row" style="align-items:baseline"><span class="big">${peso(spent)}</span><span class="muted num">of ${peso(lim)}</span></div>
-    <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
-    <div class="num" style="font-weight:600;${spent > lim ? 'color:var(--bad)' : ''}">${spent > lim ? 'Over by ' + peso(spent - lim) : peso(lim - spent) + ' left'}</div>
-    ${outside ? `<div class="outside"><span>Outside your budget today</span><b class="num">${peso(outside)}</b></div>
-      <div class="muted" style="font-size:13px;margin-top:2px">Family, gifts, dogs, subscriptions, one-offs and money you paid for others. It still leaves your balance.</div>`
-      : `<div class="muted" style="font-size:13px;margin-top:4px">Family, gifts, dogs, subscriptions, one-offs and transfers don't count here.</div>`}
+  <div class="card hero" style="margin-top:12px">
+    <div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div>
+    <div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div>
+    <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>
+    <div class="muted">${peso(spent)} spent of ${peso(lim)}</div>
   </div>
-  ${!m.todayRows.length && !quietToday ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
-  ${dueCard(m)}
-  ${balanceCard(m)}
-  ${monthCard(m)}
-  <div class="card row"><div><div class="muted">Family this month</div><div style="font-size:24px;font-weight:700" class="num">${peso(m.month.family)}</div></div>
-    ${S.familyBudget ? `<div class="muted num">of ${peso(S.familyBudget)}</div>` : ''}</div>
-  ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:54px;height:54px;border-radius:16px;mix-blend-mode:multiply;background:var(--stage)">
-    <div class="grow" style="flex:1"><div><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>
-    <span class="pill">${esc(p.mood || '')}</span></div>` : ''}
-  <div class="row sechead"><h2>Today's entries</h2><button class="chip small" data-go-in="history">All past entries →</button></div>
-  <div class="card" style="padding:4px 14px">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}</div>
+  ${!m.todayRows.length && m.quiet.indexOf(m.today) < 0 ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
+  <div class="card list">${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan"><span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
+  <h2>Today's entries</h2>
+  <div class="card list">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
+    <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button></div>
+  ${outside ? `<p class="note">${peso(outside)} of this is family, bills, gifts and the like, so it isn't taken from your daily amount.</p>` : ''}
+  ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:44px;height:44px;border-radius:14px;background:var(--stage)">
+    <div style="flex:1"><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>` : ''}
   ${syncLine(m)}`;
 }
 let ROWS = [];
@@ -570,7 +553,9 @@ function viewScan(m) {
 }
 function viewPlan(m) {
   const p = m.plan;
-  if (!p) return `<h1>Plan</h1>${outlookCard(m)}<div class="card muted">Your plan shows here once the sheet has synced.</div>`;
+  const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain"><span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
+  const top = `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
+  if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
   p.sections.forEach(s => {
@@ -583,19 +568,24 @@ function viewPlan(m) {
     if (pend) out.push({ ...pend, dollars: true });
     s.items = out;
   });
-  const secs = p.sections.map(s => `<h2>${esc(s.name || 'Plan')}</h2><div class="card" style="padding:4px 14px">${s.items.map(i => {
-    const tick = i.paid !== null && i.paid !== undefined && !i.total;
-    if (i.seen && !i.paid) i = { ...i, note: ['Logged ' + shortDay(i.seen), i.note].filter(Boolean).join(' · ') };
-    return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : '<span style="width:28px"></span>'}
-      <div class="grow"><div class="t" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
+  const o = m.outlook, dues = m.bills && m.bills.dueSoon || [], words = (m.payables || []).filter(x => !x.month).map(x => itemWord(x.item));
+  const onBills = i => !m.local && (dues.some(x => x.item.toLowerCase() === i.item.toLowerCase()) || /^subscriptions/i.test(i.item) || words.indexOf(itemWord(i.item)) >= 0);
+  const secs = p.sections.map((s, n) => {
+    if (o && /^everyday/i.test(s.name)) return ''; // the daily amount on top replaces it
+    const inn = /coming in/i.test(s.name), items = inn ? s.items : s.items.filter(i => i.total || !onBills(i)), moved = items.length < s.items.length;
+    const list = items.filter(i => !(i.total && moved)), real = list.filter(i => !i.total); if (!real.length) return '';
+    const ticks = real.filter(i => i.paid === true || i.paid === false), open = ticks.filter(i => !i.paid && !i.seen), sumOf = a => a.reduce((t, i) => t + (i.dollars ? 0 : i.amount), 0);
+    return fold('sec' + n, esc(s.name || 'Plan'), peso0(sumOf(inn || !ticks.length ? real : open)), list.sort((a, b) => !!a.total - !!b.total || !!a.paid - !!b.paid).map(i => {
+      const tick = i.paid !== null && i.paid !== undefined && !i.total;
+      if (i.seen && !i.paid) i = { ...i, note: ['Logged ' + shortDay(i.seen), i.note].filter(Boolean).join(' · ') };
+      return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : ''}
+      <div class="grow"><div class="t wrap" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
       <div class="num" style="${i.total ? 'font-weight:700' : ''}">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
-  }).join('')}</div>`).join('');
-  const sum = p.summary.length ? `<h2>If the plan holds</h2><div class="card" style="padding:4px 14px">${p.summary.map(s => {
-    const key = /^savings at the end/i.test(s.label);
-    return `<div class="item ${key ? 'hl' : ''}" style="${key ? 'border-radius:14px;padding-left:10px;padding-right:10px' : ''}"><div class="grow"><div style="${key ? 'font-weight:700' : ''}">${esc(s.label)}</div></div><div class="num" style="font-weight:${key ? 750 : 500};${key ? 'font-size:20px' : ''}">${peso(s.amount)}</div></div>`;
-  }).join('')}</div>` : '';
-  const add = m.local ? `<h2>Add to plan</h2><div class="card"><input id="pItem" placeholder="Item (like Rent)"><div class="row" style="margin-top:8px"><input id="pAmt" inputmode="decimal" placeholder="Amount"><input id="pSec" placeholder="Group (optional)"></div><button class="btn" style="margin-top:10px" data-act="addPlan">Add</button></div>` : '';
-  return `<h1>${esc(p.title || 'Plan')}</h1>${outlookCard(m)}${sum}${sum && live(m.budget, m.today) && !m.local ? '<p class="muted" style="font-size:13px;margin:-2px 4px 12px">These are the December totals from your sheet.</p>' : ''}${secs}${add}`;
+    }).join(''), inn || !ticks.length ? '' : open.length ? `${open.length} of ${ticks.length} still to pay` : 'All paid');
+  }).join('');
+  const sum = !o && p.summary.length ? fold('holds', 'If the plan holds', '', p.summary.map(s => line(esc(s.label), peso(s.amount))).join('')) : '';
+  const add = m.local ? fold('addplan', 'Add to plan', '', `<input id="pItem" placeholder="Item (like Rent)"><div class="row" style="margin-top:8px"><input id="pAmt" inputmode="decimal" placeholder="Amount"><input id="pSec" placeholder="Group (optional)"></div><button class="btn" style="margin-top:10px" data-act="addPlan">Add</button>`) : '';
+  return top + (secs || sum || add ? `<h2>My plans</h2><div class="card list">${secs}${sum}${add}</div>` : '');
 }
 // What is left on the budget's last day: money now, minus everything still to be paid by then. Money still to come in is not counted.
 const itemWord = t => (String(t).toLowerCase().match(/[a-z0-9-]{3,}/g) || []).find(x => !/^(the|monthly|postpaid|one|second|charge)$/.test(x)) || '';
@@ -651,16 +641,15 @@ function outlook(m) {
   const free = allowed - lines.reduce((t, l) => t + l[1], 0) + ((m.days[m.today] || {}).mine || 0); // today's spending already left the balance
   return { end, have, keep: +b.keep, hold: +b.hold || 0, plus: +b.plus || 0, allowed, lines, later, normal, free, perDay: normal ? Math.max(0, Math.floor(free / normal)) : 0 };
 }
-const perDayText = o => o.free < 0 ? `Your plan is <b>${peso(-o.free)}</b> short before any normal day.` : `${peso(o.free)} for ${o.normal} normal day${o.normal === 1 ? '' : 's'}. Ipon updates this as you log.`;
 function outlookCard(m) {
   const o = m.outlook; if (!o) return '';
-  const row = (l, v, sign) => `<div class="mrow"><span>${l}</span><b class="num">${sign || ''}${peso(v)}</b></div>`;
-  return `<div class="card"><div class="muted">You can spend a day until ${esc(shortDay(o.end))}</div>
-    <div class="num" style="font-size:30px;font-weight:750;margin-top:2px;color:var(--${o.free < 0 ? 'bad' : 'good'})">${peso(o.perDay)}</div>
-    <div class="muted" style="font-size:13px;margin-bottom:6px">${perDayText(o)}</div>
-    ${row('Money you have now', o.have)}${row('Savings', o.keep, '−')}${o.hold ? row('Company money', o.hold, '−') : ''}${o.plus ? row('Coming in, to spend', o.plus, '+') : ''}${row('<b>Allowed to spend</b>', o.allowed)}
-    ${o.lines.map(l => row(esc(l[0]), l[1], '−')).join('')}
-    ${o.later.length ? `<details class="spent"><summary>Not counted, for your ${esc(shortDay(o.end))} pay</summary>${o.later.map(l => row(esc(l[0]), l[1])).join('')}</details>` : ''}</div>`;
+  const set = o.lines.reduce((t, l) => t + l[1], 0), left = o.allowed - set;
+  return `<div class="card hero"><div class="muted">You can spend a day, until ${esc(shortDay(o.end))}</div>
+    <div class="big num" style="color:var(--${o.free < 0 ? 'bad' : 'good'})">${peso(o.perDay)}</div>
+    ${line('Money I have', peso0(o.have))}${line('Savings, locked', '−' + peso0(o.keep))}${o.hold ? line('Company money', '−' + peso0(o.hold)) : ''}${o.plus ? line('Coming in, to spend', '+' + peso0(o.plus)) : ''}
+    <details class="mfold" data-d="aside"><summary class="mrow"><span>Bills and plans</span><b class="num">−${peso0(set)}</b></summary><div class="inner">${o.lines.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>
+    ${line(left < 0 ? '<strong>Short by</strong>' : '<strong>Left for everyday</strong>', peso0(Math.abs(left)), left < 0 ? 'bad' : '')}
+    ${o.later.length ? `<details class="mfold" data-d="later"><summary class="mrow"><span>Bills for my ${esc(shortDay(o.end))} pay</span><b class="num">${peso0(o.later.reduce((t, l) => t + l[1], 0))}</b></summary><div class="inner">${o.later.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>` : ''}</div>`;
 }
 // ---- budget dates (Me) ----
 let BD = null; // the dates being edited; empty until something is changed
@@ -668,7 +657,7 @@ const bdNow = m => BD || (m.budget ? { from: m.budget.from, to: m.budget.to, day
 const num = q => Math.max(0, +$(q).value.replace(/[₱,\s]/g, '') || 0);
 function savingsCard(m) {
   const b = bdNow(m);
-  return `<div class="card"><div class="label" style="margin-top:0">My savings</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000">
+  return `<div class="sect"><div class="label" style="margin-top:0">My savings</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon never counts this as money you can spend.</div>
     <div class="label">Company money in my accounts</div><input id="bdHold" inputmode="decimal" value="${esc(b.hold || '')}" placeholder="0">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Money you are only holding. Set it back to 0 when it leaves.</div>
@@ -676,7 +665,7 @@ function savingsCard(m) {
 }
 function budgetCard(m) {
   const b = bdNow(m);
-  return `<div class="card"><div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Starts</div><input type="date" id="bdFrom" value="${esc(b.from)}"></div><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Ends</div><input type="date" id="bdTo" value="${esc(b.to)}"></div></div>
+  return `<div class="sect"><div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Starts</div><input type="date" id="bdFrom" value="${esc(b.from)}"></div><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Ends</div><input type="date" id="bdTo" value="${esc(b.to)}"></div></div>
     <div class="label">Money coming in that you will spend (optional)</div><input id="bdPlus" inputmode="decimal" value="${esc(b.plus || '')}" placeholder="0">
     <div class="label">Days with a different limit</div>
     ${b.days.length ? b.days.map((x, i) => `<div class="mrow"><span>${esc(x.name || 'Trip')}, ${esc(shortDay(x.from))} to ${esc(shortDay(x.to))}</span><span><b class="num">${peso(x.limit)}</b> a day <button class="muted" data-bdrm="${i}" aria-label="Remove" style="padding:6px 8px">×</button></span></div>`).join('') : '<div class="muted" style="font-size:13px">None. Add one for a trip.</div>'}
@@ -723,11 +712,12 @@ function billsFor(m, month) {
 }
 const payWhen = (p, month) => !p.from2 ? (p.month ? 'One time' : 'Any day') : shortDay((p.month || month) + '-' + String(p.from2).padStart(2, '0')) + (p.to2 > p.from2 ? ' to ' + p.to2 : '');
 const payState = p => p.seen ? 'Charged ' + shortDay(p.seen) : p.done ? 'Paid' : p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' ? 'Not seen yet, check it' : p.state === 'now' ? (p.to2 > p.from2 ? 'Due around now' : 'Due today') : p.state === 'soon' ? 'Coming up' : '';
-function dueCard(m) {
-  if (!m.payables) return '';
-  const l = billsFor(m, m.today.slice(0, 7)).filter(p => p.state === 'now' || p.state === 'soon');
-  return l.length ? `<div class="card"><div class="row"><div class="muted">Bills coming up</div><button class="chip small" data-go-in="owed">See all</button></div>
-    ${l.map(p => `<div class="mrow"><span>${esc(p.item)} <span style="font-size:13px">${esc(payWhen(p, m.today.slice(0, 7)))}</span></span><b class="num">${peso(p.amount)}</b></div>`).join('')}</div>` : '';
+const dueDay = (m, x) => { if (!/[a-z]{3,}\.? *\d/i.test(x.due || '')) return ''; const t = Date.parse(String(x.due || '').replace(/,? *\d{4}$/, '') + ' ' + m.today.slice(0, 4) + ' 12:00 UTC'); return isNaN(t) ? '' : new Date(t).toISOString().slice(0, 10); }; // '' when the sheet has no clear date
+function nextBill(m) { // one line on Today
+  const soon = m.payables ? billsFor(m, m.today.slice(0, 7)).filter(p => p.state === 'now' || p.state === 'soon').map(p => [p.item, p.amount]) : [];
+  const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => { const d = dueDay(m, x); return d && d <= addDays(m.today, 3) && !dueDone(m, x); }).map(x => [x.item, x.amount]);
+  const l = dues.concat(soon); if (!l.length) return '';
+  return `<button class="linkrow" data-go-in="owed"><span class="grow">${l.length === 1 ? 'Bill' : l.length + ' bills'} due soon<small>${esc(l.map(x => x[0]).join(', '))}</small></span><b class="num">${peso0(l.reduce((t, x) => t + x[1], 0))}</b></button>`;
 }
 function payForm(m) {
   const f = PF, opt = [['', 'Any account']].concat(m.lists.accounts.map(a => [a, a]), [['Company money', 'Company money']]);
@@ -746,18 +736,22 @@ function viewPay(m) {
   const cur = m.today.slice(0, 7); if (!BM || BM < cur) BM = cur;
   if (PF) return payForm(m);
   if (!m.payables) return `<div class="card muted">Your bills show here once the sheet has synced.</div>`;
-  const l = billsFor(m, BM), sum = a => a.reduce((t, p) => t + p.amount, 0), left = l.filter(p => !p.done);
   const due = !m.local && BM === cur && m.bills && m.bills.dueSoon || [];
+  // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
+  const l = billsFor(m, BM).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
+  const rowOf = (done, box, name, when, red, amt) => `<div class="item ${done ? 'done' : ''}">${box}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
+  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x);
+    return { done: dn, day: +dueDay(m, x).slice(8) || 99, left: x.amount, html: rowOf(dn, pr ? `<button class="check ${dn ? 'on' : ''}" data-tick="${pr.row}" data-item="${esc(pr.item)}" ${x.seen && !pr.paid ? 'disabled' : ''} aria-label="Paid">${dn ? '✓' : ''}</button>` : `<span class="check ${dn ? 'on' : 'none'}">${dn ? '✓' : ''}</span>`, `<div class="grow"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : x.due || '', false, x.amount) }; })
+    .concat(l.map(p => ({ done: p.done, day: p.from2 || 99, left: Math.max(0, p.amount - (p.spent || 0)), html: rowOf(p.done, `<button class="check ${p.done ? 'on' : ''}" data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}" ${p.seen ? 'disabled' : ''} aria-label="Paid">${p.done ? '✓' : ''}</button>`, `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
+      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' ? 'not logged yet' : ''].filter(Boolean).join(', ') + (/company/i.test(p.from) ? ', company pays' : ''), !p.done && p.state === 'late', p.amount) })));
+  rows.sort((a, b) => a.day - b.day);
+  const open = rows.filter(r => !r.done), paid = rows.filter(r => r.done);
   return `<div class="row" style="margin:4px 0 12px"><button class="chip" data-bm="-1" aria-label="Earlier month" ${BM <= cur ? 'disabled style="opacity:.35"' : ''}>‹</button>
     <b style="font-size:18px">${esc(monthName(BM))}</b><button class="chip" data-bm="1" aria-label="Next month">›</button></div>
-  <div class="card"><div class="muted">Still to pay</div><div class="num" style="font-size:26px;font-weight:750;margin-top:2px">${peso(left.reduce((t, p) => t + Math.max(0, p.amount - (p.spent || 0)), 0))}</div>
-    <div class="muted" style="font-size:13px">${peso(sum(l))} in all, ${l.length - left.length} of ${l.length} done</div></div>
-  <div class="card" style="padding:4px 14px">${l.length ? l.map(p => `<div class="item ${p.done ? 'done' : ''}"><button class="check ${p.done ? 'on' : ''}" data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}" ${p.seen ? 'disabled' : ''} aria-label="Paid">${p.done ? '✓' : ''}</button>
-      <button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div><div class="s">${esc([payWhen(p, BM), p.from].filter(Boolean).join(' · '))}</div>${payState(p) ? `<div class="s" style="color:var(--${p.done ? 'good' : p.state === 'soon' ? 'soft' : 'bad'})">${esc(payState(p))}</div>` : ''}</button>
-      <div class="num" style="font-weight:650">${peso(p.amount)}</div></div>`).join('') : '<div class="item muted">No bills yet.</div>'}</div>
-  <p class="muted" style="font-size:13px;margin:-2px 4px 12px">Tap the box when you pay one. Tap the name to change or remove it.</p>
-  <button class="btn" data-act="payNew">Add a bill</button>
-  ${due.length ? `<h2>One-time dues in your Bills tab</h2><div class="card" style="padding:4px 14px">${due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x); return `<div class="item ${dn ? 'done' : ''}">${pr ? `<button class="check ${dn ? 'on' : ''}" data-tick="${pr.row}" data-item="${esc(pr.item)}" ${x.seen && !pr.paid ? 'disabled' : ''} aria-label="Paid">${dn ? '✓' : ''}</button>` : '<span style="width:28px"></span>'}<div class="grow"><div class="t">${esc(x.item)}</div>${x.due ? `<div class="s">${esc(x.due)}</div>` : ''}${x.seen ? `<div class="s" style="color:var(--good)">Logged ${esc(shortDay(x.seen))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div></div>`; }).join('')}</div><p class="muted" style="font-size:13px;margin:-2px 4px 12px">Not in the total above. A tick here also ticks it in your December plan. Change amounts in your sheet.</p>` : ''}`;
+  <div class="card hero"><div class="muted">Still to pay</div><div class="big num">${peso0(open.reduce((t, r) => t + r.left, 0))}</div></div>
+  <div class="card list">${open.length ? open.map(r => r.html).join('') : `<div class="item muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}${paid.length ? fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join('')) : ''}</div>
+  <button class="btn ghost" data-act="payNew">Add a bill</button>
+  <p class="note">Tap the box when it's paid. Tap a name to change it.</p>`;
 }
 function viewOwed(m) {
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
@@ -774,42 +768,37 @@ function viewOwed(m) {
     <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
 }
 function viewSettings(m) {
-  const sheet = S.mode === 'sheet';
+  const sheet = S.mode === 'sheet', b = m.budget;
   return `<h1>Me</h1>
-  <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
+  <h2>My money</h2>
+  <div class="card list">
+  ${fold('savings', 'Savings', b && b.keep ? peso0(b.keep) : 'Not set', savingsCard(m), b && b.hold ? 'Holding ' + peso0(b.hold) + ' of company money' : '')}
+  ${fold('dates', 'Budget dates', b ? esc(shortDay(b.from)) + ' to ' + esc(shortDay(b.to)) : 'Not set', budgetCard(m))}
+  ${fold('bal', 'Account balances', '', `${balanceInputs(m)}<p class="note">Type what's in each account now. Your entries move it from there.</p><button class="btn" data-act="saveBal">Save balances</button>`)}
+  </div>
+  <h2>The app</h2>
+  <div class="card list">
+  ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
+    <div class="label">Family budget a month</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
     <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
-    ${m.outlook ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Not used right now. Ipon works out ${peso(m.outlook.perDay)} a day from your money and savings.</div>` : sheet ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Saved into the Daily limit line of your sheet's plan.</div>` : ''}
-    <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
-    <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
+    ${m.outlook ? `<p class="note">Not used right now. Ipon works out ${peso(m.outlook.perDay)} a day for you.</p>` : ''}
+    <div class="label">Ipon's outfit after 7 good days</div>
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>
-    <button class="btn ghost" data-act="saveSettings">Save</button></div>
-  <h2>Savings</h2>
-  ${savingsCard(m)}
-  <h2>Budget dates</h2>
-  ${budgetCard(m)}
-  <h2 id="bal">Account balances</h2>
-  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin:6px 2px 10px">Type what's in each account now. After that, every entry you log moves it. Leave one blank to stop tracking it.</div>
-    <button class="btn ghost" data-act="saveBal">Save balances</button></div>
-  <h2>Where your money lives</h2>
-  <div class="card">${sheet ? `<div>Connected to your Google Sheet.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</div>
-      <button class="btn ghost" data-act="syncNow">Sync now</button><div style="height:8px"></div><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
-    : `<div>On this phone only.</div><div class="muted" style="font-size:14px;margin:6px 0 12px">Deleting the app deletes your data, so make a backup now and then.</div>
-      <button class="btn" data-act="toSheet">Switch to my Google Sheet</button><div class="muted" style="font-size:13px;margin:6px 2px 12px">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</div>
-      <button class="btn ghost" data-act="backup">Save a backup file</button><div style="height:8px"></div>
-      <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label>`}</div>
-  <h2>Reminders</h2>
-  <div class="card">${remindCard()}</div>
-  <h2>Partner</h2>
-  <div class="card">${m.partner ? `<div><b>${esc(m.partner.name)}</b> shares a glimpse with you.</div>` : '<div class="muted">No partner glimpse yet.</div>'}
-    ${sheet ? `<div class="muted" style="font-size:14px;margin-top:8px">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</div>`
-            : S.partnerConn ? `<div style="height:10px"></div><button class="btn ghost" data-act="unpair">Stop sharing</button>`
-            : `<div class="muted" style="font-size:14px;margin:8px 0 10px">Your partner shows you a code from their sheet. Scan it to swap glimpses: totals and Ipon only, never your entries.</div><button class="btn ghost" data-act="pair">Scan partner's code</button>`}</div>
-  ${!sheet ? `<h2>Your buttons on the + screen</h2>
-  <p class="muted" style="font-size:14px;margin:-2px 4px 10px">Tap × to remove one. Type a new one and tap Add.</p>
-  ${listEditor('accounts', 'Where your money is', 'Your wallets and banks, like Cash or GCash.', 'Like BDO')}
-  ${listEditor('categories', 'What you spend on', 'Groups for your spending, like Food or Rides.', 'Like School')}
-  ${listEditor('people', 'People you lend to or spend on', "Only asked when it's money you lent, money paid back to you, or family spending.", 'Like Tita Baby')}` : ''}
-  <p class="muted" style="text-align:center;font-size:12px">Ipon ${VERSION}</p>`;
+    <button class="btn" data-act="saveSettings">Save</button>`)}
+  ${fold('sheet', sheet ? 'Google Sheet' : 'Backup', '', sheet ? `<button class="btn" data-act="syncNow">Sync now</button><p class="note">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</p><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
+    : `<p class="note" style="margin-top:0">Your data is on this phone only. Deleting the app deletes it, so back up now and then.</p>
+      <button class="btn" data-act="backup">Save a backup file</button><div style="height:8px"></div>
+      <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label><div style="height:8px"></div>
+      <button class="btn ghost" data-act="toSheet">Switch to my Google Sheet</button><p class="note">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</p>`, sheet ? (m.updated ? 'Updated ' + esc(ago(m.updated)) : 'Not synced yet') : '')}
+  ${fold('remind', 'Reminders', LS.get('pushOn', false) ? 'On' : 'Off', remindCard())}
+  ${fold('partner', 'Partner', m.partner ? esc(m.partner.name) : '', `${sheet ? `<p class="note" style="margin-top:0">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</p>`
+            : S.partnerConn ? `<button class="btn ghost" data-act="unpair">Stop sharing</button>`
+            : `<p class="note" style="margin-top:0">Your partner shows you a code from their sheet. Scan it to swap totals and Ipon only, never your entries.</p><button class="btn ghost" data-act="pair">Scan partner's code</button>`}`)}
+  ${!sheet ? fold('lists', 'Choices on the + screen', '', `${listEditor('accounts', 'Where your money is', 'Your wallets and banks.', 'Like BDO')}
+  ${listEditor('categories', 'What you spend on', 'Groups for your spending.', 'Like School')}
+  ${listEditor('people', 'People you lend to or spend on', 'For money you lent, got back or spent on family.', 'Like Tita Baby')}`) : ''}
+  </div>
+  <p class="muted" style="text-align:center;font-size:13px">Ipon ${VERSION}</p>`;
 }
 let GOTO = '';
 function readProfile(m) {
@@ -895,7 +884,7 @@ async function enablePush() {
   } catch (e) { toast('Could not turn on reminders. Try again with signal.'); }
 }
 function listEditor(key, title, help, ph) {
-  return `<div class="card"><div style="font-weight:700">${esc(title)}</div><div class="muted" style="font-size:13px;margin:2px 0 10px">${esc(help)}</div>
+  return `<div class="sect"><div style="font-weight:700">${esc(title)}</div><div class="muted" style="font-size:13px;margin:2px 0 10px">${esc(help)}</div>
     <div class="chips" style="flex-wrap:wrap">${S.lists[key].map(v => `<span class="chip">${esc(v)} <button data-ldel="${key}" data-v="${esc(v)}" aria-label="Remove ${esc(v)}" style="color:var(--soft);margin-left:4px">×</button></span>`).join('')}</div>
     <div class="row" style="margin-top:4px"><input id="ladd-${key}" placeholder="${esc(ph)}" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="${key}">Add</button></div></div>`;
 }
@@ -1183,7 +1172,7 @@ async function connected(conn, role) {
 // ---------------- shell ----------------
 let toastT = null;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
-function go(r) { route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); }
+function go(r) { if (r !== route) OPEN = {}; route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('[data-go]'); if (b && S.mode) { if (b.dataset.go === 'log') F = null; go(b.dataset.go); } };
 window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r && r !== route) go(r); });
 window.addEventListener('online', sync);
