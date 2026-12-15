@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.9.1';
+const VERSION = '1.10.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -75,7 +75,7 @@ function mood(days, today, limit, quiet, since) {
   if (missed >= 2) return { mood: 'scruffy', missed };
   let streak = (t.n > 0 || q[today]) ? 1 : 0; d = addDays(today, -1);
   while (days[d] && (days[d].n > 0 || q[d]) && days[d].mine <= lim(d)) { streak++; d = addDays(d, -1); }
-  if (t.mine >= 0.8 * lim(today)) return { mood: 'worried', streak };
+  if (t.mine > 0 && t.mine >= 0.8 * lim(today)) return { mood: 'worried', streak };
   if (streak >= 7) return { mood: 'glowup', streak };
   if (streak >= 3) return { mood: 'proud', streak };
   return { mood: 'happy', streak };
@@ -119,6 +119,13 @@ const daysIn = ymd => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7), 0)).
 
 // ---------------- the model every screen draws from ----------------
 async function model() {
+  const m = await baseModel(), o = outlook(m); m.outlook = o;
+  if (!o) return m;
+  // With savings set, the daily limit is worked out from what is really left, not typed.
+  const set = m.limitOn; m.limitOn = d => d < m.today || m.budget.days.some(x => d >= x.from && d <= x.to) ? set(d) : o.perDay;
+  return Object.assign(m, mood(m.days, m.today, m.limitOn, m.quiet, m.local ? S.started : ''));
+}
+async function baseModel() {
   const today = todayYmd(), month = today.slice(0, 7);
   if (S.mode === 'sheet') {
     const c = LS.get('cache', null);
@@ -355,16 +362,16 @@ function balanceCard(m) {
   if (!b.length) return `<button class="card setbal" data-go-in="settings" data-to="bal"><div><b>See your balance here</b><div class="muted" style="font-size:14px;margin-top:2px">Type what's in each account once. Every entry after that updates it.</div></div><span class="chev">›</span></button>`;
   const own = b.filter(x => !isCredit(x.account)), cr = b.filter(x => isCredit(x.account));
   const total = own.reduce((t, x) => t + x.balance, 0), owe = cr.reduce((t, x) => t + Math.max(0, -x.balance), 0);
-  const red = v => v < 0 ? 'color:var(--bad)' : '', keep = live(m.budget, m.today) && +m.budget.keep || 0;
+  const red = v => v < 0 ? 'color:var(--bad)' : '', keep = live(m.budget, m.today) && +m.budget.keep || 0, hold = keep && +m.budget.hold || 0;
   return `<div class="card"><div class="muted">Your balance</div><div class="big num" style="${red(total)}">${peso(total)}</div>
     <div class="accts">${own.slice().sort((x, y) => y.balance - x.balance).map(x => `<div class="row"><span>${esc(x.account)}</span><span class="num" style="${red(x.balance)}">${peso(x.balance)}</span></div>`).join('')}
     ${cr.map(x => `<div class="row"><span>${esc(x.account)} <span class="muted" style="font-size:13px">you owe</span></span><span class="num" style="${x.balance < 0 ? 'color:var(--bad)' : ''}">${peso(Math.max(0, -x.balance))}</span></div>`).join('')}</div>
-    ${keep ? `<div class="mrow"><span>Savings, not for spending</span><b class="num">${peso(keep)}</b></div><div class="mrow"><span>Allowed to spend${owe > 0 ? ', after what you owe' : ''}</span><b class="num" style="${red(total - owe - keep)}">${peso(total - owe - keep)}</b></div>`
+    ${keep ? `<div class="mrow"><span>Savings, not for spending</span><b class="num">${peso(keep)}</b></div>${hold ? `<div class="mrow"><span>Company money</span><b class="num">${peso(hold)}</b></div>` : ''}<div class="mrow"><span>Allowed to spend${owe > 0 ? ', after what you owe' : ''}</span><b class="num" style="${red(total - owe - keep - hold)}">${peso(total - owe - keep - hold)}</b></div>`
       : owe > 0 ? `<div class="mrow"><span>Left after paying what you owe</span><b class="num" style="${red(total - owe)}">${peso(total - owe)}</b></div>` : ''}</div>`;
 }
 const shortDay = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function monthCard(m) {
-  const t = m.totals || {}; if (!t.budgetFrom) return '';
+  const t = m.totals || {}, ol = m.outlook; if (!t.budgetFrom) return '';
   const end = addDays(t.budgetFrom, t.budgetLen - 1), set = live(m.budget, m.today) ? m.budget : null;
   let budget = 0, ahead = 0; for (let d = t.budgetFrom; d <= end; d = addDays(d, 1)) { budget += m.limitOn(d); if (d >= m.today) ahead += m.limitOn(d); }
   const left = budget - t.everyday, trips = (set && set.days || []).filter(x => x.from <= end && x.to >= t.budgetFrom);
@@ -372,7 +379,9 @@ function monthCard(m) {
   let overDays = 0, over = 0;
   Object.keys(m.days).forEach(d => { if (d >= t.budgetFrom && d <= m.today && m.days[d].mine > m.limitOn(d)) { overDays++; over += m.days[d].mine - m.limitOn(d); } });
   const cats = Object.keys(t.byCat).filter(c => t.byCat[c] > 0.004).sort((a, b) => t.byCat[b] - t.byCat[a]);
-  return `<div class="card"><div class="muted">Everyday budget left</div>
+  return (ol ? `<div class="card"><div class="muted">You can spend a day until ${esc(shortDay(ol.end))}</div>
+    <div class="num" style="font-size:26px;font-weight:750;margin-top:2px;color:var(--${ol.free < 0 ? 'bad' : 'good'})">${peso(ol.perDay)}</div>
+    <div class="muted" style="font-size:13px">${perDayText(ol)}</div><button class="chip small" data-go-in="plan" style="margin-top:8px">See how it adds up</button></div>` : `<div class="card"><div class="muted">Everyday budget left</div>
     <div class="num" style="font-size:26px;font-weight:750;margin-top:2px;color:var(--${left < 0 ? 'bad' : 'good'})">${left < 0 ? '−' + peso(-left) : peso(left)}</div>
     <div class="bar"><i class="${left < 0 ? 'bad' : ''}" style="width:${Math.max(0, Math.min(100, t.everyday / budget * 100))}%"></i></div>
     <div class="muted" style="font-size:13px">${peso(t.everyday)} spent of ${peso(budget)}. That is ${peso(m.limit)} a day, ${esc(shortDay(t.budgetFrom))} to ${esc(shortDay(end))}${trips.map(x => ', and ' + peso(x.limit) + ' a day for ' + esc(x.name || 'the trip') + ', ' + esc(shortDay(x.from)) + ' to ' + esc(shortDay(x.to))).join('')}.</div>
@@ -380,7 +389,7 @@ function monthCard(m) {
     ${m.budget && m.budget.to < m.today ? `<button class="chip small" data-go-in="settings" style="margin-top:8px">Your last budget ended ${esc(shortDay(m.budget.to))}. Set new dates</button>` : ''}
     ${over > 0 ? `<div class="mrow"><span>Over the daily limit on ${overDays} day${overDays === 1 ? '' : 's'}</span><b class="num" style="color:var(--bad)">${peso(over)}</b></div>` : ''}
     <div class="muted" style="font-size:13px;margin-top:8px">Bills, subscriptions, dogs, gifts, taxes and family are not in this. They have their own budget.</div>
-  </div>
+  </div>`) + `
   <div class="card"><div class="muted">All your spending in ${esc(monthWord)}</div>
     <div class="num" style="font-size:26px;font-weight:750;margin-top:2px">${peso(t.own)}</div>
     <div class="muted" style="font-size:13px">Everything since ${esc(shortDay(m.today.slice(0, 7) + '-01'))}, with bills, gifts and family.</div>
@@ -392,7 +401,7 @@ function monthCard(m) {
 }
 function viewToday(m) {
   const lim = m.limitOn(m.today);
-  const spent = (m.days[m.today] || {}).mine || 0, pct = Math.min(100, spent / lim * 100);
+  const spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
   const outside = m.todayRows.filter(r => !everyday(r) && (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off' || r.type === 'Fronted')).reduce((t, r) => t + (+r.out || 0), 0);
   const cls = spent > lim ? 'bad' : pct >= 80 ? 'warn' : '';
   const quietToday = m.quiet.indexOf(m.today) >= 0;
@@ -593,53 +602,81 @@ const itemWord = t => (String(t).toLowerCase().match(/[a-z0-9-]{3,}/g) || []).fi
 const planRow = (m, name) => { let f = null; (m.plan && m.plan.sections || []).forEach(s => s.items.forEach(i => { if (!f && i.paid !== null && i.paid !== undefined && i.item.toLowerCase() === String(name).toLowerCase()) f = i; })); return f; };
 const dueDone = (m, x) => !!x.seen || !!(planRow(m, x.item) || {}).paid;
 function outlook(m) {
-  if (!live(m.budget, m.today) || !(m.balances || []).length) return null;
-  const end = m.budget.to, cur = m.today.slice(0, 7), endMo = end.slice(0, 7), lines = [], add = (n, v) => { if (v > 0.004) lines.push([n, v]); };
-  const credit = m.balances.filter(b => isCredit(b.account)), onCredit = t => credit.some(b => String(t).toLowerCase().indexOf(b.account.toLowerCase()) === 0);
-  const have = m.balances.filter(b => !isCredit(b.account)).reduce((t, b) => t + b.balance, 0);
-  const keep = +m.budget.keep || 0, who = m.fronted && m.fronted.owesYou || [];
-  credit.forEach(b => add(b.account + ', what you owe now', -b.balance));
+  const b = m.budget;
+  if (!live(b, m.today) || !(+b.keep > 0) || !(m.balances || []).length) return null;
+  const end = b.to, endDay = +end.slice(8), cur = m.today.slice(0, 7), endMo = end.slice(0, 7), lines = [], later = [];
+  const add = (n, v) => { if (v > 0.004) lines.push([n, v]); }, after = (n, v) => { if (v > 0.004) later.push([n, v]); };
+  const starts = (t, a) => String(t).toLowerCase().indexOf(a.toLowerCase()) === 0;
+  const credit = m.balances.filter(x => isCredit(x.account)), onCredit = t => credit.some(x => starts(t, x.account));
+  const have = m.balances.filter(x => !isCredit(x.account)).reduce((t, x) => t + x.balance, 0);
+  const dues = !m.local && m.bills && m.bills.dueSoon || [], items = (m.plan && m.plan.sections || []).filter(x => !/coming in/i.test(x.name));
+  const coming = (m.plan && m.plan.sections || []).filter(x => /coming in/i.test(x.name)).reduce((l, x) => l.concat(x.items), []).filter(i => i.paid === false);
+  const who = m.fronted && m.fronted.owesYou || [];
   let monthly = 0, months = 0; const once = [];
   for (let mo = cur; mo <= endMo; mo = addMonth(mo, 1)) {
     months++;
     billsFor(m, mo).forEach(p => {
-      if (p.done || (mo === endMo && p.from2 > +end.slice(8))) return;
-      if (p.month) { if (mo === cur || p.month === mo) once.push([p.item, Math.max(0, p.amount - (p.spent || 0))]); } else monthly += p.amount;
+      if (p.done || (p.month && mo !== cur && p.month !== mo)) return;
+      const amt = Math.max(0, p.amount - (p.spent || 0));
+      if (mo === endMo && p.from2 >= endDay) { if (p.from2 === endDay) after(p.item, amt); return; } // due on the last day: that day's pay covers it
+      if (credit.some(x => x.account === p.from)) return after(p.item + ', on ' + p.from, amt); // goes on the card's next bill
+      if (p.month) once.push([p.item, amt]); else monthly += amt;
     });
   }
-  const dues = !m.local && m.bills && m.bills.dueSoon || [], names = dues.map(x => x.item.toLowerCase()), words = (m.payables || []).filter(p => !p.month).map(p => itemWord(p.item));
+  credit.forEach(c => {
+    const owe = Math.max(0, -c.balance), listed = dues.filter(x => starts(x.item, c.account));
+    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x)).reduce((t, x) => t + x.amount, 0)) : owe;
+    add(c.account + (listed.length ? ' bill' : ', what you owe'), now); after(c.account + ', newer spending', owe - now);
+  });
   dues.forEach(x => {
     if (dueDone(m, x) || onCredit(x.item)) return;
+    const w = itemWord(x.item), paidBy = coming.find(i => Math.abs(i.amount - x.amount) < 1 && i.item.toLowerCase().split(/[^a-z0-9]+/).indexOf(w) >= 0);
+    if (paidBy) return; // like SSS, paid with company money that is still coming
     const n = (x.item.match(/^owed to (.+)$/i) || [])[1], p = n && who.find(y => y.person.toLowerCase() === n.trim().toLowerCase()); // what they owe you comes off what you owe them
     if (p && p.owes > 0) add(x.item + ', minus what ' + p.person + ' owes you', x.amount - p.owes); else add(x.item, x.amount);
   });
   add('Monthly bills', monthly);
   once.forEach(x => add(x[0], x[1]));
-  (m.plan && m.plan.sections || []).forEach(s => {
-    if (/coming in/i.test(s.name)) return;
-    add(s.name || 'Plan', s.items.filter(i => i.paid === false && !i.seen && !i.total && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item)).reduce((t, i) => t + i.amount, 0));
-  });
-  let budget = 0; for (let d = m.budget.from; d <= end; d = addDays(d, 1)) budget += m.limitOn(d);
-  add('Everyday budget left', budget - (m.totals.everyday || 0));
-  if (S.familyBudget) add('Family budget left', Math.max(0, S.familyBudget - m.month.family) + S.familyBudget * (months - 1));
-  return { end, have, keep, lines, left: have - keep - lines.reduce((t, l) => t + l[1], 0) };
+  const names = dues.map(x => x.item.toLowerCase()), words = (m.payables || []).filter(p => !p.month).map(p => itemWord(p.item));
+  items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item)).reduce((t, i) => t + i.amount, 0)));
+  if (S.familyBudget) { // the last month counts as a half when the budget ends around the middle of it
+    const part = months > 1 ? Math.max(0.5, Math.round(endDay / daysIn(end) * 2) / 2) : 0;
+    add('Family budget', Math.max(0, S.familyBudget - m.month.family) + S.familyBudget * (Math.max(0, months - 2) + part));
+  }
+  let normal = 0; const trip = {};
+  for (let d = m.today; d <= end; d = addDays(d, 1)) { const x = b.days.find(y => d >= y.from && d <= y.to); if (x) { const k = x.name || 'Trip'; trip[k] = trip[k] || [0, 0]; trip[k][0] += x.limit; trip[k][1]++; } else normal++; }
+  Object.keys(trip).forEach(k => add(k + ', ' + trip[k][1] + ' day' + (trip[k][1] === 1 ? '' : 's'), trip[k][0]));
+  const allowed = have - b.keep - (+b.hold || 0) + (+b.plus || 0);
+  const free = allowed - lines.reduce((t, l) => t + l[1], 0) + ((m.days[m.today] || {}).mine || 0); // today's spending already left the balance
+  return { end, have, keep: +b.keep, hold: +b.hold || 0, plus: +b.plus || 0, allowed, lines, later, normal, free, perDay: normal ? Math.max(0, Math.floor(free / normal)) : 0 };
 }
+const perDayText = o => o.free < 0 ? `Your plan is <b>${peso(-o.free)}</b> short before any normal day.` : `${peso(o.free)} for ${o.normal} normal day${o.normal === 1 ? '' : 's'}. Ipon updates this as you log.`;
 function outlookCard(m) {
-  const o = outlook(m); if (!o) return '';
-  return `<div class="card"><div class="muted">${o.left < 0 ? `Short by ${esc(shortDay(o.end))}${o.keep ? ', if your savings stay untouched' : ''}` : `Left to spend on ${esc(shortDay(o.end))}${o.keep ? ', with your savings untouched' : ', if you follow the plan'}`}</div>
-    <div class="num" style="font-size:30px;font-weight:750;margin-top:2px;color:var(--${o.left < 0 ? 'bad' : 'good'})">${o.left < 0 ? '−' + peso(-o.left) : peso(o.left)}</div>
-    <div class="mrow"><span>Money you have now</span><b class="num">${peso(o.have)}</b></div>
-    ${o.keep ? `<div class="mrow"><span>Savings, not for spending</span><b class="num">−${peso(o.keep)}</b></div><div class="mrow"><span><b>Allowed to spend</b></span><b class="num">${peso(o.have - o.keep)}</b></div>` : ''}
-    ${o.lines.map(l => `<div class="mrow"><span>${esc(l[0])}</span><b class="num">−${peso(l[1])}</b></div>`).join('')}
-    <div class="muted" style="font-size:13px;margin-top:8px">Money that hasn't come in yet is not counted.</div></div>`;
+  const o = m.outlook; if (!o) return '';
+  const row = (l, v, sign) => `<div class="mrow"><span>${l}</span><b class="num">${sign || ''}${peso(v)}</b></div>`;
+  return `<div class="card"><div class="muted">You can spend a day until ${esc(shortDay(o.end))}</div>
+    <div class="num" style="font-size:30px;font-weight:750;margin-top:2px;color:var(--${o.free < 0 ? 'bad' : 'good'})">${peso(o.perDay)}</div>
+    <div class="muted" style="font-size:13px;margin-bottom:6px">${perDayText(o)}</div>
+    ${row('Money you have now', o.have)}${row('Savings', o.keep, '−')}${o.hold ? row('Company money', o.hold, '−') : ''}${o.plus ? row('Coming in, to spend', o.plus, '+') : ''}${row('<b>Allowed to spend</b>', o.allowed)}
+    ${o.lines.map(l => row(esc(l[0]), l[1], '−')).join('')}
+    ${o.later.length ? `<details class="spent"><summary>Not counted, for your ${esc(shortDay(o.end))} pay</summary>${o.later.map(l => row(esc(l[0]), l[1])).join('')}</details>` : ''}</div>`;
 }
 // ---- budget dates (Me) ----
 let BD = null; // the dates being edited; empty until something is changed
-const bdNow = m => BD || (m.budget ? { from: m.budget.from, to: m.budget.to, days: (m.budget.days || []).slice(), keep: m.budget.keep || 0 } : { from: m.today.slice(0, 7) + '-01', to: m.today.slice(0, 7) + '-' + daysIn(m.today), days: [] });
+const bdNow = m => BD || (m.budget ? { from: m.budget.from, to: m.budget.to, days: (m.budget.days || []).slice(), keep: m.budget.keep || 0, hold: m.budget.hold || 0, plus: m.budget.plus || 0 } : { from: m.today.slice(0, 7) + '-01', to: m.today.slice(0, 7) + '-' + daysIn(m.today), days: [] });
+const num = q => Math.max(0, +$(q).value.replace(/[₱,\s]/g, '') || 0);
+function savingsCard(m) {
+  const b = bdNow(m);
+  return `<div class="card"><div class="label" style="margin-top:0">My savings</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon never counts this as money you can spend.</div>
+    <div class="label">Company money in my accounts</div><input id="bdHold" inputmode="decimal" value="${esc(b.hold || '')}" placeholder="0">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Money you are only holding. Set it back to 0 when it leaves.</div>
+    <button class="btn" data-act="bdSave" style="margin-top:14px">Save savings</button></div>`;
+}
 function budgetCard(m) {
   const b = bdNow(m);
   return `<div class="card"><div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Starts</div><input type="date" id="bdFrom" value="${esc(b.from)}"></div><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Ends</div><input type="date" id="bdTo" value="${esc(b.to)}"></div></div>
-    <div class="label">Savings to keep</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000"><div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon never counts this as money you can spend.</div>
+    <div class="label">Money coming in that you will spend (optional)</div><input id="bdPlus" inputmode="decimal" value="${esc(b.plus || '')}" placeholder="0">
     <div class="label">Days with a different limit</div>
     ${b.days.length ? b.days.map((x, i) => `<div class="mrow"><span>${esc(x.name || 'Trip')}, ${esc(shortDay(x.from))} to ${esc(shortDay(x.to))}</span><span><b class="num">${peso(x.limit)}</b> a day <button class="muted" data-bdrm="${i}" aria-label="Remove" style="padding:6px 8px">×</button></span></div>`).join('') : '<div class="muted" style="font-size:13px">None. Add one for a trip.</div>'}
     <details class="spent"><summary>Add a trip</summary><input id="bdName" placeholder="Like Manila" style="margin-top:8px">
@@ -651,8 +688,8 @@ function saveBudget(m) { // sends dates, trips and the savings to keep
   const from = $('#bdFrom').value, to = $('#bdTo').value;
   if (!from || !to || to < from) { toast('Check the start and end dates'); return false; }
   if (daysBetween(from, to) > 93) { toast('Keep it to 3 months or less'); return false; }
-  const body = { action: 'set_budget', from, to, days: bdNow(m).days, keep: Math.max(0, +$('#bdKeep').value.replace(/[₱,\s]/g, '') || 0) }; BD = null;
-  if (m.local) { S.budget = { from, to, days: body.days, keep: body.keep }; saveSettings(); } else enqueue('budget', body);
+  const body = { action: 'set_budget', from, to, days: bdNow(m).days, keep: num('#bdKeep'), hold: num('#bdHold'), plus: num('#bdPlus') }; BD = null;
+  if (m.local) { S.budget = { from, to, days: body.days, keep: body.keep, hold: body.hold, plus: body.plus }; saveSettings(); } else enqueue('budget', body);
   return true;
 }
 // ---- bills: what you pay each month ----
@@ -740,11 +777,13 @@ function viewSettings(m) {
   return `<h1>Me</h1>
   <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
     <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
-    ${sheet ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Saved into the Daily limit line of your sheet's plan.</div>` : ''}
+    ${m.outlook ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Not used right now. Ipon works out ${peso(m.outlook.perDay)} a day from your money and savings.</div>` : sheet ? `<div class="muted" style="font-size:13px;margin:4px 2px 0">Saved into the Daily limit line of your sheet's plan.</div>` : ''}
     <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
     <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>
     <button class="btn ghost" data-act="saveSettings">Save</button></div>
+  <h2>Savings</h2>
+  ${savingsCard(m)}
   <h2>Budget dates</h2>
   ${budgetCard(m)}
   <h2 id="bal">Account balances</h2>
@@ -938,15 +977,15 @@ function bind(m) {
       ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
-    if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.keep = +$('#bdKeep').value.replace(/[₱,\s]/g, '') || 0; BD.days.splice(+t.dataset.bdrm, 1); return render(true); }
+    if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); return render(true); }
     if (act === 'bdAdd') {
       const a = $('#bdA').value, b = $('#bdB').value, l = +$('#bdLim').value;
       if (!a || !b || b < a) return toast('Pick the first and last day');
       if (!(l > 0)) return toast('Type the limit a day');
-      BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.keep = +$('#bdKeep').value.replace(/[₱,\s]/g, '') || 0; BD.days.push({ name: $('#bdName').value.trim(), from: a, to: b, limit: l });
+      BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.push({ name: $('#bdName').value.trim(), from: a, to: b, limit: l });
       ['#bdName', '#bdA', '#bdB', '#bdLim'].forEach(x => { $(x).value = ''; }); toast('Added. Now tap Save budget dates'); return render(true);
     }
-    if (act === 'bdSave') { if (saveBudget(m)) { toast('Budget dates saved'); return render(true); } return; }
+    if (act === 'bdSave') { if (saveBudget(m)) { toast('Saved'); return render(true); } return; }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
     if (act === 'saveLists') {
       const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
