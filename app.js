@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -334,8 +334,13 @@ function playClip(src) {
 
 // ---------------- screens ----------------
 let route = 'today', OPEN = {}; // which folded rows are open
-const fold = (id, title, val, body, small) => `<details class="fold" id="${id}" data-d="${id}"><summary><span class="grow">${title}${small ? `<small>${small}</small>` : ''}</span>${val ? `<b class="num">${val}</b>` : ''}</summary><div class="inner">${body}</div></details>`;
-const line = (l, v, color) => `<div class="mrow"><span>${l}</span><b class="num"${color ? ` style="color:var(--${color})"` : ''}>${v}</b></div>`;
+// Colours mean one thing everywhere: green = money you have or paid, red = bills due, blue = everyday, purple = plans and gifts, amber = company money and dogs, pink = family.
+const LOOK = { accts: ['green', '👛'], spent: ['blue', '📊'], fam: ['pink', '🏠'], savings: ['green', '🔒'], dates: ['blue', '📅'], bal: ['green', '👛'], profile: ['purple', '🙂'], sheet: ['green', '📄'], remind: ['amber', '🔔'], partner: ['pink', '💛'], lists: ['blue', '🏷'], addplan: ['purple', '➕'], holds: ['purple', '🧮'] };
+const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
+const secLook = n => /coming in/i.test(n) ? ['green', '⬇'] : /dog|pet/i.test(n) ? ['amber', '🐶'] : /due|bill/i.test(n) ? ['red', '🧾'] : /everyday/i.test(n) ? ['blue', '☕'] : ['purple', '🎁'];
+const icon = l => l ? `<i class="ic c-${l[0]}" aria-hidden="true">${l[1]}</i>` : '';
+const fold = (id, title, val, body, small, look) => `<details class="fold" id="${id}" data-d="${id}"><summary>${icon(look || LOOK[id])}<span class="grow">${title}${small ? `<small>${small}</small>` : ''}</span>${val ? `<b class="num">${val}</b>` : ''}</summary><div class="inner">${body}</div></details>`;
+const line = (l, v, color, hue) => `<div class="mrow">${hue ? `<i class="key c-${hue}"></i>` : ''}<span>${l}</span><b class="num"${color ? ` style="color:var(--${color})"` : ''}>${v}</b></div>`;
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
   document.body.classList.toggle('welcome', route === 'intake');
@@ -368,7 +373,7 @@ function moneyOf(m) { // what is in the accounts, and what is owed on cards
 }
 function accountsFold(m) {
   const b = moneyOf(m);
-  if (!b.any) return `<button class="linkrow" data-go-in="settings" data-to="bal"><span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
+  if (!b.any) return `<button class="linkrow" data-go-in="settings" data-to="bal">${icon(LOOK.bal)}<span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
   return fold('accts', 'My accounts', peso0(b.total), b.own.map(x => line(esc(x.account), peso(x.balance), x.balance < 0 ? 'bad' : '')).join('') + b.cr.map(x => line(esc(x.account) + ', you owe', peso(Math.max(0, -x.balance)), x.balance < 0 ? 'bad' : '')).join('') + `<button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button>`, b.owe > 0 ? 'You owe ' + peso0(b.owe) + ' on cards' : '');
 }
 const shortDay = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -398,14 +403,14 @@ function viewToday(m) {
   return `
   <h1>Today <span class="muted" style="font-size:15px;font-weight:500">${esc(niceDate(m.today))}</span></h1>
   ${stageHtml(m)}
-  <div class="card hero" style="margin-top:12px">
+  <div class="card hero tint c-${over ? 'red' : pct >= 80 ? 'amber' : 'blue'}" style="margin-top:12px">
     <div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div>
     <div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div>
     <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>
     <div class="muted">${peso(spent)} spent of ${peso(lim)}</div>
   </div>
   ${!m.todayRows.length && m.quiet.indexOf(m.today) < 0 ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
-  <div class="card list">${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan"><span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
+  <div class="card list">${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan">${icon(['green', '👛'])}<span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
   <h2>Today's entries</h2>
   <div class="card list">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
     <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button></div>
@@ -414,13 +419,14 @@ function viewToday(m) {
     <div style="flex:1"><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>` : ''}
   ${syncLine(m)}`;
 }
+const remark = r => String(r.note || '').replace(/^Bill: .+?(?: · |$)/, ''); // the app's own label on a logged bill
 let ROWS = [];
 function rowHtml(r) {
   const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1;
-  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
+  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
     <div class="s">${esc([r.account, r.category !== (r.what || r.description) ? r.category : '', r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div>
-    ${r.note && r.note !== (r.what || r.description) ? `<div class="s note">${esc(r.note)}</div>` : ''}</div>
+    ${remark(r) && remark(r) !== (r.what || r.description) ? `<div class="s note">${esc(remark(r))}</div>` : ''}</div>
     <div class="num" style="font-weight:650;${inA ? 'color:var(--good)' : ''}">${inA ? '+' + peso(inA) : '−' + peso(out)}</div>
     ${r.pending ? '<span class="pill">waiting</span>' : ''}</div>`;
 }
@@ -553,7 +559,7 @@ function viewScan(m) {
 }
 function viewPlan(m) {
   const p = m.plan;
-  const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain"><span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
+  const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
   const top = `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
@@ -581,7 +587,7 @@ function viewPlan(m) {
       return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : ''}
       <div class="grow"><div class="t wrap" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
       <div class="num" style="${i.total ? 'font-weight:700' : ''}">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
-    }).join(''), inn || !ticks.length ? '' : open.length ? `${open.length} of ${ticks.length} still to pay` : 'All paid');
+    }).join(''), inn || !ticks.length ? '' : open.length ? `${open.length} of ${ticks.length} still to pay` : 'All paid', secLook(s.name || ''));
   }).join('');
   const sum = !o && p.summary.length ? fold('holds', 'If the plan holds', '', p.summary.map(s => line(esc(s.label), peso(s.amount))).join('')) : '';
   const add = m.local ? fold('addplan', 'Add to plan', '', `<input id="pItem" placeholder="Item (like Rent)"><div class="row" style="margin-top:8px"><input id="pAmt" inputmode="decimal" placeholder="Amount"><input id="pSec" placeholder="Group (optional)"></div><button class="btn" style="margin-top:10px" data-act="addPlan">Add</button>`) : '';
@@ -590,7 +596,8 @@ function viewPlan(m) {
 // What is left on the budget's last day: money now, minus everything still to be paid by then. Money still to come in is not counted.
 const itemWord = t => (String(t).toLowerCase().match(/[a-z0-9-]{3,}/g) || []).find(x => !/^(the|monthly|postpaid|one|second|charge)$/.test(x)) || '';
 const planRow = (m, name) => { let f = null; (m.plan && m.plan.sections || []).forEach(s => s.items.forEach(i => { if (!f && i.paid !== null && i.paid !== undefined && i.item.toLowerCase() === String(name).toLowerCase()) f = i; })); return f; };
-const dueDone = (m, x) => !!x.seen || !!(planRow(m, x.item) || {}).paid;
+const loggedNow = item => LS.get('queue', []).some(q => q.kind === 'log' && q.body.bill && q.body.note.replace(/^Bill: /, '').split(' · ')[0] === item); // still on its way to the sheet
+const dueDone = (m, x) => !!x.seen || loggedNow(x.item) || !!(planRow(m, x.item) || {}).paid;
 function outlook(m) {
   const b = m.budget;
   if (!live(b, m.today) || !(+b.keep > 0) || !(m.balances || []).length) return null;
@@ -644,11 +651,13 @@ function outlook(m) {
 function outlookCard(m) {
   const o = m.outlook; if (!o) return '';
   const set = o.lines.reduce((t, l) => t + l[1], 0), left = o.allowed - set;
+  const all = Math.max(1, o.keep + o.hold + set + Math.max(0, left)), seg = (v, h) => v > 0 ? `<i class="c-${h}" style="width:${v / all * 100}%"></i>` : '';
   return `<div class="card hero"><div class="muted">You can spend a day, until ${esc(shortDay(o.end))}</div>
     <div class="big num" style="color:var(--${o.free < 0 ? 'bad' : 'good'})">${peso(o.perDay)}</div>
-    ${line('Money I have', peso0(o.have))}${line('Savings, locked', '−' + peso0(o.keep))}${o.hold ? line('Company money', '−' + peso0(o.hold)) : ''}${o.plus ? line('Coming in, to spend', '+' + peso0(o.plus)) : ''}
-    <details class="mfold" data-d="aside"><summary class="mrow"><span>Bills and plans</span><b class="num">−${peso0(set)}</b></summary><div class="inner">${o.lines.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>
-    ${line(left < 0 ? '<strong>Short by</strong>' : '<strong>Left for everyday</strong>', peso0(Math.abs(left)), left < 0 ? 'bad' : '')}
+    <div class="split" aria-hidden="true">${seg(o.keep, 'green')}${seg(o.hold, 'amber')}${seg(set, 'red')}${seg(left, 'blue')}</div>
+    ${line('<strong>Money I have</strong>', peso0(o.have))}${line('Savings, locked', '−' + peso0(o.keep), '', 'green')}${o.hold ? line('Company money', '−' + peso0(o.hold), '', 'amber') : ''}${o.plus ? line('Coming in, to spend', '+' + peso0(o.plus)) : ''}
+    <details class="mfold" data-d="aside"><summary class="mrow"><i class="key c-red"></i><span>Bills and plans</span><b class="num">−${peso0(set)}</b></summary><div class="inner">${o.lines.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>
+    ${line(left < 0 ? '<strong>Short by</strong>' : '<strong>Left for everyday</strong>', peso0(Math.abs(left)), left < 0 ? 'bad' : '', 'blue')}
     ${o.later.length ? `<details class="mfold" data-d="later"><summary class="mrow"><span>Bills for my ${esc(shortDay(o.end))} pay</span><b class="num">${peso0(o.later.reduce((t, l) => t + l[1], 0))}</b></summary><div class="inner">${o.later.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>` : ''}</div>`;
 }
 // ---- budget dates (Me) ----
@@ -712,12 +721,17 @@ function billsFor(m, month) {
 }
 const payWhen = (p, month) => !p.from2 ? (p.month ? 'One time' : 'Any day') : shortDay((p.month || month) + '-' + String(p.from2).padStart(2, '0')) + (p.to2 > p.from2 ? ' to ' + p.to2 : '');
 const payState = p => p.seen ? 'Charged ' + shortDay(p.seen) : p.done ? 'Paid' : p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' ? 'Not seen yet, check it' : p.state === 'now' ? (p.to2 > p.from2 ? 'Due around now' : 'Due today') : p.state === 'soon' ? 'Coming up' : '';
-const dueDay = (m, x) => { if (!/[a-z]{3,}\.? *\d/i.test(x.due || '')) return ''; const t = Date.parse(String(x.due || '').replace(/,? *\d{4}$/, '') + ' ' + m.today.slice(0, 4) + ' 12:00 UTC'); return isNaN(t) ? '' : new Date(t).toISOString().slice(0, 10); }; // '' when the sheet has no clear date
+const MON = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
+const dueDay = (m, x) => { // '' when the sheet has no clear day
+  const t = String(x.due || ''), a = t.match(new RegExp('\\b(\\d{1,2}) +(' + MON + ')', 'i')), b = t.match(new RegExp('\\b(' + MON + ')[a-z]*\\.? +(\\d{1,2})(?!\\d)', 'i')), y = (t.match(/\b20\d\d\b/) || [m.today.slice(0, 4)])[0];
+  const d = a ? +a[1] : b ? +b[2] : 0, mo = a ? a[2] : b ? b[1] : ''; if (!d) return '';
+  return y + '-' + String(MON.split('|').indexOf(mo.toLowerCase()) + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+};
 function nextBill(m) { // one line on Today
   const soon = m.payables ? billsFor(m, m.today.slice(0, 7)).filter(p => p.state === 'now' || p.state === 'soon').map(p => [p.item, p.amount]) : [];
   const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => { const d = dueDay(m, x); return d && d <= addDays(m.today, 3) && !dueDone(m, x); }).map(x => [x.item, x.amount]);
   const l = dues.concat(soon); if (!l.length) return '';
-  return `<button class="linkrow" data-go-in="owed"><span class="grow">${l.length === 1 ? 'Bill' : l.length + ' bills'} due soon<small>${esc(l.map(x => x[0]).join(', '))}</small></span><b class="num">${peso0(l.reduce((t, x) => t + x[1], 0))}</b></button>`;
+  return `<button class="linkrow" data-go-in="owed">${icon(['red', '🧾'])}<span class="grow">${l.length === 1 ? 'Bill' : l.length + ' bills'} due soon<small>${esc(l.map(x => x[0]).join(', '))}</small></span><b class="num">${peso0(l.reduce((t, x) => t + x[1], 0))}</b></button>`;
 }
 function payForm(m) {
   const f = PF, opt = [['', 'Any account']].concat(m.lists.accounts.map(a => [a, a]), [['Company money', 'Company money']]);
@@ -739,19 +753,75 @@ function viewPay(m) {
   const due = !m.local && BM === cur && m.bills && m.bills.dueSoon || [];
   // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
   const l = billsFor(m, BM).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
-  const rowOf = (done, box, name, when, red, amt) => `<div class="item ${done ? 'done' : ''}">${box}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
-  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x);
-    return { done: dn, day: +dueDay(m, x).slice(8) || 99, left: x.amount, html: rowOf(dn, pr ? `<button class="check ${dn ? 'on' : ''}" data-tick="${pr.row}" data-item="${esc(pr.item)}" ${x.seen && !pr.paid ? 'disabled' : ''} aria-label="Paid">${dn ? '✓' : ''}</button>` : `<span class="check ${dn ? 'on' : 'none'}">${dn ? '✓' : ''}</span>`, `<div class="grow"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : x.due || '', false, x.amount) }; })
-    .concat(l.map(p => ({ done: p.done, day: p.from2 || 99, left: Math.max(0, p.amount - (p.spent || 0)), html: rowOf(p.done, `<button class="check ${p.done ? 'on' : ''}" data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}" ${p.seen ? 'disabled' : ''} aria-label="Paid">${p.done ? '✓' : ''}</button>`, `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
-      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' ? 'not logged yet' : ''].filter(Boolean).join(', ') + (/company/i.test(p.from) ? ', company pays' : ''), !p.done && p.state === 'late', p.amount) })));
-  rows.sort((a, b) => a.day - b.day);
-  const open = rows.filter(r => !r.done), paid = rows.filter(r => r.done);
+  const box = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? '✓' : ''}</button>`;
+  const rowOf = (done, bx, name, when, red, amt) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
+  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x);
+    return { done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: x.amount, html: rowOf(dn, box(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<div class="grow"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : x.due || '', false, x.amount) }; })
+    .concat(l.map(p => ({ done: p.done, g: p.state ? 'now' : p.month && !p.from2 ? 'buy' : 'later', day: p.from2 ? BM + '-' + String(p.from2).padStart(2, '0') : '9', left: Math.max(0, p.amount - (p.spent || 0)), html: rowOf(p.done, box(p.done, `data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}"`, p.seen), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
+      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [p.month && !p.from2 ? '' : payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' && p.from2 ? 'not logged yet' : '', /company/i.test(p.from) ? 'company pays' : ''].filter(Boolean).join(', '), !p.done && p.state === 'late' && p.from2, p.amount) })));
+  rows.sort((a, b) => a.day.localeCompare(b.day));
+  const open = rows.filter(r => !r.done), paid = rows.filter(r => r.done), sum = a => a.reduce((t, r) => t + r.left, 0);
+  const group = (k, title, hue) => { const a = open.filter(r => r.g === k); return a.length ? `<section class="card list tint c-${hue}"><div class="ghead"><h2>${title}</h2><b class="num">${peso0(sum(a))}</b></div>${a.map(r => r.html).join('')}</section>` : ''; };
   return `<div class="row" style="margin:4px 0 12px"><button class="chip" data-bm="-1" aria-label="Earlier month" ${BM <= cur ? 'disabled style="opacity:.35"' : ''}>‹</button>
     <b style="font-size:18px">${esc(monthName(BM))}</b><button class="chip" data-bm="1" aria-label="Next month">›</button></div>
-  <div class="card hero"><div class="muted">Still to pay</div><div class="big num">${peso0(open.reduce((t, r) => t + r.left, 0))}</div></div>
-  <div class="card list">${open.length ? open.map(r => r.html).join('') : `<div class="item muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}${paid.length ? fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join('')) : ''}</div>
+  <div class="total"><div class="muted">Still to pay</div><div class="big num">${peso0(sum(open))}</div></div>
+  ${group('now', 'Pay now', 'red')}${group('later', BM === cur ? 'Later' : 'Monthly bills', 'blue')}${group('buy', 'To buy', 'purple')}
+  ${open.length ? '' : `<div class="card muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}
+  ${paid.length ? `<div class="card list tint c-green">${fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join(''), '', ['green', '✓'])}</div>` : ''}
   <button class="btn ghost" data-act="payNew">Add a bill</button>
-  <p class="note">Tap the box when it's paid. Tap a name to change it.</p>`;
+  <p class="note">Tap the box when you pay one. Tap a name to change it.</p>`;
+}
+// ---- paying a bill: ticking it asks for the details and logs it ----
+const PAYCAT = [[/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
+  [/\bsss\b|pag-?ibig|philhealth|tax|\bbir\b/i, 'Government & tax'], [/dog|pooch|jooly|vet\b|groom/i, 'Dogs'], [/ticket|flight|hotel|airbnb/i, 'Fun & travel'], [/matcha|milk|coffee/i, 'Groceries & stores'], [/gift|christmas|raffle|tita|lechon|new year/i, 'Gifts & occasions']];
+function payCat(m, item, sec, from) {
+  const has = c => m.lists.categories.find(x => x.toLowerCase() === c.toLowerCase());
+  if (/company/i.test(from || '') && has(JOB)) return has(JOB);
+  const hit = PAYCAT.find(p => p[0].test(item)) || PAYCAT.find(p => p[0].test(sec || '')); return hit && has(hit[1]) || has('Bills & utilities') || '';
+}
+function alreadyLogged(m, amount) { // the same amount in the last 10 days, so it isn't counted twice
+  const h = LS.get('hist', {}), all = m.todayRows.concat(...Object.keys(h).map(k => h[k].rows || []));
+  return all.find(r => +r.out > 0 && Math.abs(r.out - amount) <= amount * 0.02 && r.date >= addDays(m.today, -10) && !/^Bill: /.test(r.note || ''));
+}
+function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done is empty when the log itself is the tick
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const card = m.lists.accounts.find(a => isCredit(a) && it.item.toLowerCase().indexOf(a.toLowerCase()) === 0 && /bill/i.test(it.item)); // paying a card moves money, it isn't new spending
+  const owed = (it.item.match(/^owed to (.+)$/i) || [])[1], back = owed && (m.fronted && m.fronted.owesYou || []).find(x => x.person.toLowerCase() === owed.trim().toLowerCase());
+  const plan = Math.round(Math.max(0, it.amount - (back && back.owes > 0 && back.owes < it.amount ? back.owes : 0)) * 100) / 100;
+  const accts = m.lists.accounts.filter(a => a !== card), used = (S.payAcct || {})[it.item], from = String(it.from || '').toLowerCase();
+  const named = accts.filter(a => from.indexOf(a.toLowerCase()) >= 0).sort((a, b) => from.indexOf(a.toLowerCase()) - from.indexOf(b.toLowerCase()))[0];
+  const acct = accts.indexOf(used) >= 0 ? used : named || (accts.indexOf(S.lastAccount) >= 0 ? S.lastAccount : accts[0] || 'Cash');
+  const cats = m.lists.categories.filter(c => !NOT_SPEND.test(c)), cat = payCat(m, it.item, it.sec, it.from), dup = alreadyLogged(m, plan);
+  const days = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => addDays(m.today, -i)), dayName = (d, i) => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(d);
+  const pick = (id, label, opts, cur) => `<label class="pick"><span>${label}</span><b>${esc((opts.find(o => o[0] === cur) || ['', 'Pick one'])[1])}</b><select id="${id}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'pyTitle');
+  d.innerHTML = `<div class="row"><h2 id="pyTitle">${esc(it.item)}</h2><button class="chip small" data-py="x">Cancel</button></div>
+    ${dup ? `<div class="dupe">You already logged ${peso(dup.out)} from ${esc(dup.account)}, ${esc(shortDay(dup.date))}. If that was this bill, ${it.done ? 'tap “Just tick it”' : 'tap Cancel'} so it isn't counted twice.</div>` : ''}
+    <label class="label" for="pyAmt">How much did you pay?</label><input id="pyAmt" class="payamt num" inputmode="decimal" value="${esc(plan || '')}" autocomplete="off">
+    <div class="muted" id="pyHint">${back && plan < it.amount ? `${peso(it.amount)}, minus the ${peso(back.owes)} ${esc(back.person)} owes you` : ''}</div>
+    <div class="picks">${pick('pyAcct', 'Paid from', accts.map(a => [a, a]), acct)}${pick('pyDate', 'When', days.map((x, i) => [x, dayName(x, i)]), m.today)}${card ? '' : pick('pyCat', 'Category', [['', 'Pick one']].concat(cats.concat(cat && cats.indexOf(cat) < 0 ? [cat] : []).map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])), cat)}</div>
+    <textarea id="pyNote" class="notes" rows="1" maxlength="120" placeholder="Remarks (optional)"></textarea>
+    <button class="btn" data-py="log">Save and log it</button>
+    ${it.done ? `<button class="btn ghost" data-py="tick">Just tick it, I already logged it</button>` : ''}`;
+  const close = () => { d.close(); d.remove(); };
+  const amtOf = () => Math.round((+$('#pyAmt', d).value.replace(/[₱,\s]/g, '') || 0) * 100) / 100;
+  d.onchange = e => { if (e.target.tagName === 'SELECT') e.target.parentNode.querySelector('b').textContent = e.target.selectedOptions[0].textContent; };
+  d.oninput = e => { if (e.target.id === 'pyAmt') { const a = amtOf(); $('#pyHint', d).textContent = a > 0 && a < plan * 0.95 ? `${peso(plan - a)} less than planned. It will still be ticked as fully paid.` : a > plan * 1.05 ? `${peso(a - plan)} more than planned.` : ''; } };
+  d.onclick = async e => {
+    if (e.target === d) return close(); // a tap outside
+    const b = e.target.closest('[data-py]'); if (!b) return;
+    if (b.dataset.py === 'x') return close();
+    if (b.dataset.py === 'tick') { close(); it.done(); return toast('Ticked ' + it.item); }
+    const out = amtOf(); if (!(out > 0)) { $('#pyHint', d).textContent = 'Type how much you paid first.'; return $('#pyAmt', d).focus(); }
+    const note = $('#pyNote', d).value.trim(), account = $('#pyAcct', d).value, date = $('#pyDate', d).value, category = card ? '' : $('#pyCat', d).value;
+    b.disabled = true; close(); ding();
+    S.payAcct = { ...(S.payAcct || {}), [it.item]: account }; saveSettings();
+    await commitEntry({ date, account, description: it.item, out, category, type: card ? 'Transfer' : 'Mine', who: card || '', note: 'Bill: ' + it.item + (note ? ' · ' + note : ''), bill: true });
+    gainXp(1); if (it.done) it.done(); else render(true);
+    toast('Logged ' + peso(out) + ' and ticked it');
+  };
+  document.body.appendChild(d); d.showModal(); $('#pyTitle', d).tabIndex = -1; $('#pyTitle', d).focus();
+  const vv = window.visualViewport; if (vv) { const fit = () => { if (d.isConnected) d.style.marginBottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'; else { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); } }; vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); } // stay above the keyboard
 }
 function viewOwed(m) {
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
@@ -924,9 +994,20 @@ function bind(m) {
     if (t.dataset.dir) { const toIn = t.dataset.dir === 'in'; if ((IN_TYPES.indexOf(F.type) >= 0) !== toIn) { F.type = toIn ? 'Income' : 'Mine'; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
     if (t.dataset.bt) { BT = t.dataset.bt; PF = null; return render(); }
     if (t.dataset.bm) { BM = addMonth(BM, +t.dataset.bm); return render(); }
-    if (t.dataset.pay) return payDo(m, { action: 'pay_tick', id: t.dataset.pay, month: ((m.payables || []).find(p => p.id === t.dataset.pay) || {}).month || BM, paid: !t.dataset.on });
+    if (t.dataset.pay) {
+      const p = (m.payables || []).find(x => x.id === t.dataset.pay); if (!p) return;
+      const set = paid => payDo(m, { action: 'pay_tick', id: p.id, month: p.month || BM, paid });
+      if (t.dataset.on) { set(false); return toast('Unticked. If you logged it, that entry is still in your log.'); }
+      return askPay(m, { item: p.item, amount: Math.max(0, p.amount - (p.spent || 0)), from: p.from, done: () => set(true) });
+    }
+    if (t.dataset.due) { const x = m.bills.dueSoon.find(y => y.item === t.dataset.due); return x && askPay(m, { item: x.item, amount: x.amount }); }
     if (t.dataset.payedit) { PF = { ...m.payables.find(p => p.id === t.dataset.payedit) }; return render(); }
-    if (t.dataset.tick) return tick(m, t.dataset.tick, t.dataset.item);
+    if (t.dataset.tick) {
+      let it = null, sec = ''; m.plan.sections.forEach(s => s.items.forEach(i => { if (String(m.local ? i.id : i.row) === t.dataset.tick) { it = i; sec = s.name || ''; } }));
+      if (!it || it.paid || it.seen || it.dollars || /coming in/i.test(sec)) return tick(m, t.dataset.tick, t.dataset.item);
+      const due = !m.local && (m.bills && m.bills.dueSoon || []).find(x => x.item.toLowerCase() === it.item.toLowerCase());
+      return askPay(m, { item: it.item, amount: due ? due.amount : +it.amount || 0, sec, done: () => tick(m, t.dataset.tick, t.dataset.item) });
+    }
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
     if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
     if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
@@ -1073,7 +1154,7 @@ function editRow(r) {
 }
 async function commitEntry(e) {
   const cid = uid();
-  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: '', out: e.out, category: e.category || '', type: e.type || 'Mine', who: '', note: e.note || '' };
+  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: '', out: e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}) };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: 0, out: +entry.out, made: Date.now() });
 }
