@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.12.1';
+const VERSION = '1.13.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -33,7 +33,7 @@ const LS = {
   del(k) { localStorage.removeItem('ipon.' + k); }
 };
 let S = LS.get('settings', { mode: null, name: '', limit: 1000, familyBudget: 0, outfit: 'barong', lastAccount: '', lists: DEFAULT_LISTS });
-const saveSettings = () => LS.set('settings', S);
+const saveSettings = () => { LS.set('settings', S); touchSafe(); };
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // ask the iPhone never to clear Ipon's storage
 // In sheet mode the name and family budget are also kept in the sheet, so they come back if the phone loses them.
 let profT = 0;
@@ -56,14 +56,54 @@ function db() {
   if (!dbp) dbp = new Promise((res, rej) => {
     const r = indexedDB.open('ipon', 1);
     r.onupgradeneeded = () => { const d = r.result; ['tx', 'plan', 'owed', 'bills'].forEach(n => d.objectStoreNames.contains(n) || d.createObjectStore(n, { keyPath: 'id' })); d.objectStoreNames.contains('quiet') || d.createObjectStore('quiet', { keyPath: 'date' }); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { r.result.onclose = () => { dbp = null; }; res(r.result); }; r.onerror = () => { dbp = null; rej(r.error); };
   });
   return dbp;
 }
 async function dbAll(store) { const d = await db(); return new Promise((res, rej) => { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-async function dbPut(store, obj) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
-async function dbDel(store, id) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).delete(id); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function dbPut(store, obj) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = () => { touchSafe(); res(); }; t.onerror = () => rej(t.error); }); }
+async function dbDel(store, id) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).delete(id); t.oncomplete = () => { touchSafe(); res(); }; t.onerror = () => rej(t.error); }); }
 async function dbClear(store) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).clear(); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+
+// ---------------- safety copies (phone-only mode) ----------------
+// A second store on this phone keeps the last 7 days' copies, so records can be put back if the main ones go missing.
+// It can't help when the iPhone clears everything Ipon stored; only a backup file can.
+const STORES = ['tx', 'plan', 'owed', 'bills', 'quiet'];
+let safeT = 0;
+function touchSafe() { if (S.mode !== 'local') return; clearTimeout(safeT); safeT = setTimeout(() => safeCopy().catch(() => {}), 1500); }
+function safeDb() { return new Promise((res, rej) => { const r = indexedDB.open('ipon-safe', 1); r.onupgradeneeded = () => r.result.createObjectStore('copies', { keyPath: 'day' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function snapshot() {
+  const d = { app: 'ipon', version: VERSION, made: new Date().toISOString(), settings: { ...S, conn: undefined, partnerConn: undefined } };
+  for (const n of STORES) d[n] = await dbAll(n);
+  return d;
+}
+async function safeCopies() { const d = await safeDb(); return new Promise((res, rej) => { const q = d.transaction('copies').objectStore('copies').getAll(); q.onsuccess = () => { d.close(); res(q.result); }; q.onerror = () => { d.close(); rej(q.error); }; }); }
+async function safeCopy() {
+  const c = JSON.parse(JSON.stringify(await snapshot())); if (!c.tx.length) return; // never replace a copy with nothing
+  const all = await safeCopies(), old = all.map(x => x.day).sort(), day = todayYmd(), same = all.find(x => x.day === day);
+  if (same && same.data.tx.length >= 5 && c.tx.length < same.data.tx.length / 2) return; // most records just vanished: keep the fuller copy
+  const d = await safeDb();
+  await new Promise((res, rej) => { const t = d.transaction('copies', 'readwrite'), st = t.objectStore('copies'); st.put({ day, data: c }); old.filter(x => x !== day).slice(0, -6).forEach(x => st.delete(x)); t.oncomplete = res; t.onerror = () => rej(t.error); });
+  d.close();
+}
+async function putBack(d, add) { // add: keep what is here now and only fill in what is missing
+  for (const n of STORES) { if (!add) await dbClear(n); for (const o of d[n] || []) await dbPut(n, o); }
+  S = { ...S, ...d.settings, mode: 'local', profileDone: true }; saveSettings(); LS.del('hist');
+}
+const spanOf = tx => { const d = tx.map(r => r.date).sort(); return tx.length + (tx.length === 1 ? ' entry' : ' entries') + (d.length ? ', ' + shortDay(d[0]) + (d[0] !== d[d.length - 1] ? ' to ' + shortDay(d[d.length - 1]) : '') : ''); };
+let FOUND = null, looked = 0; // records on this phone that the screen is not showing
+async function lookForRecords() {
+  if (S.mode === 'sheet' || looked) return; looked = 1;
+  try {
+    const tx = await dbAll('tx'), best = (await safeCopies()).sort((a, b) => b.data.tx.length - a.data.tx.length || b.day.localeCompare(a.day))[0];
+    if (!S.mode && tx.length) FOUND = { text: spanOf(tx), open: async () => { const first = tx.map(r => r.date).sort()[0]; S = { ...S, ...(best ? best.data.settings : {}), mode: 'local', profileDone: true }; S.started = S.started || first; saveSettings(); } };
+    else if (best && (!tx.length || best.data.tx.length >= 5 && tx.length < best.data.tx.length / 2)) FOUND = { text: spanOf(best.data.tx), open: () => putBack(best.data, true) };
+    if (FOUND) render(true);
+  } catch (e) {}
+}
+const foundCard = () => FOUND ? `<button class="card tint c-green" style="width:100%;text-align:left" data-act="openFound"><b>I found records on this phone</b><div style="font-size:14px;margin-top:4px">${esc(FOUND.text)}. Tap to put them back.</div></button>` : '';
+async function openFound() { const f = FOUND; if (!f) return; FOUND = null; await f.open(); toast('Your records are back'); go('today'); }
+const backupDays = () => { const t = LS.get('backupAt', 0); return t ? Math.floor((Date.now() - t) / 864e5) : -1; };
 
 // ---------------- Ipon's mood (same rule as the sheet script) ----------------
 function mood(days, today, limit, quiet, since) {
@@ -181,7 +221,7 @@ async function baseModel() {
   const sums = acctSums(tx), bal = S.bal || {};
   const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
   return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, S.budget), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
-           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true,
+           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx,
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
 }
 function withFamily(l) { const t = l.types.slice(); if (t.indexOf('Family') < 0) t.splice(1, 0, 'Family'); return { ...l, types: t }; }
@@ -374,7 +414,7 @@ function moneyOf(m) { // what is in the accounts, and what is owed on cards
 function accountsFold(m) {
   const b = moneyOf(m);
   if (!b.any) return `<button class="linkrow" data-go-in="settings" data-to="bal">${icon(LOOK.bal)}<span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
-  return fold('accts', 'My accounts', peso0(b.total), b.own.map(x => line(esc(x.account), peso(x.balance), x.balance < 0 ? 'bad' : '')).join('') + b.cr.map(x => line(esc(x.account) + ', you owe', peso(Math.max(0, -x.balance)), x.balance < 0 ? 'bad' : '')).join('') + `<button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button>`, b.owe > 0 ? 'You owe ' + peso0(b.owe) + ' on cards' : '');
+  return fold('accts', 'My accounts', peso0(b.total), b.own.map(x => line(esc(x.account), peso(x.balance), x.balance < 0 ? 'bad' : '')).join('') + b.cr.map(x => line(esc(x.account) + ', you owe', peso(Math.max(0, -x.balance)), x.balance < 0 ? 'bad' : '')).join('') + `<button class="chip small" data-act="moveMoney">Move money</button> <button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button>`, b.owe > 0 ? 'You owe ' + peso0(b.owe) + ' on cards' : '');
 }
 const shortDay = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function everydayCard(m) { // the top of Money when no savings are set yet
@@ -403,14 +443,14 @@ function viewToday(m) {
   return `
   <h1>Today <span class="muted" style="font-size:15px;font-weight:500">${esc(niceDate(m.today))}</span></h1>
   ${stageHtml(m)}
-  <div class="card hero tint c-${over ? 'red' : pct >= 80 ? 'amber' : 'blue'}" style="margin-top:12px">
+  ${foundCard()}<div class="card hero tint c-${over ? 'red' : pct >= 80 ? 'amber' : 'blue'}" style="margin-top:12px">
     <div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div>
     <div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div>
     <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>
     <div class="muted">${peso(spent)} spent of ${peso(lim)}</div>
   </div>
   ${!m.todayRows.length && m.quiet.indexOf(m.today) < 0 ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
-  <div class="card list">${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan">${icon(['green', '👛'])}<span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
+  <div class="card list">${m.local && m.saved.length >= 5 && (backupDays() < 0 || backupDays() >= 7) ? `<button class="linkrow" data-go-in="settings" data-to="sheet">${icon(['amber', '💾'])}<span class="grow">Back up your records<small>${backupDays() < 0 ? 'No backup yet. Takes 10 seconds' : 'Last one was ' + backupDays() + ' days ago'}</small></span></button>` : ''}${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan">${icon(['green', '👛'])}<span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
   <h2>Today's entries</h2>
   <div class="card list">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
     <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button></div>
@@ -452,8 +492,8 @@ function inCats(m) {
 const TYPE_LABEL = { Mine: 'Mine', Family: 'Family', Fronted: 'I paid for someone', 'One-off': 'One-off (big, rare)', Transfer: 'Moved between my accounts', Income: 'I earned it', Payback: 'Someone paid me back' };
 function viewLog(m) {
   F = F || newForm(m);
-  const isIn = IN_TYPES.indexOf(F.type) >= 0;
-  const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
+  const isIn = IN_TYPES.indexOf(F.type) >= 0, isMove = F.type === 'Transfer';
+  const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => t !== 'Transfer' && (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
   const cats = isIn ? inCats(m) : usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat');
   const accts = usageSort(m.lists.accounts, 'acct');
   const ed = F.edit;
@@ -465,7 +505,7 @@ function viewLog(m) {
   const dayName = (d, i) => d === m.today ? 'Today' : d === addDays(m.today, -1) ? 'Yesterday' : niceDate(d);
   const pick = (field, label, opts, cur, shown) => `<label class="pick"><span>${label}</span><b class="${cur ? '' : 'muted'}">${esc(shown || cur || 'Pick one')}</b>
     <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
-  const tiles = [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
+  const tiles = isMove ? [] : [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
   if (F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted')
     tiles.push(pick('cat', isIn ? 'What for' : 'What was it', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
   if (WHO_TYPES.indexOf(F.type) >= 0)
@@ -474,13 +514,13 @@ function viewLog(m) {
   if (F.type === 'Transfer') tiles.push(pick('who', 'To', [['', 'Pick one'], ...accts.filter(a => a !== F.acct).map(a => [a, a + (isCredit(a) ? ' (paying it off)' : '')])], F.who));
   tiles.push(pick('date', 'When', days.map((d, i) => [d, dayName(d, i)]), F.date, dayName(F.date, days.indexOf(F.date))));
   return `${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
-  <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn ? '' : 'on'}">Money out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">Money in</button></div>
+  <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
-  <div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
+  ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
   <div class="picks">${tiles.join('')}</div>
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
-  <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isIn ? 'Save money in' : 'Save'}</button>
+  <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
   ${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
 }
 let HM = null; const HLOAD = {};
@@ -697,7 +737,8 @@ function applyPay(list, acts) {
   let l = list.map(p => ({ ...p, paid: (p.paid || []).slice() }));
   acts.forEach(b => {
     const p = l.find(x => x.id === b.id);
-    if (b.action === 'pay_del') l = l.filter(x => x.id !== b.id);
+    if (b.action === 'pay_month') { if (p) { p.amts = { ...(p.amts || {}) }; if (b.amount > 0) p.amts[b.month] = b.amount; else delete p.amts[b.month]; } }
+    else if (b.action === 'pay_del') l = l.filter(x => x.id !== b.id);
     else if (b.action === 'pay_tick') { if (p) { p.paid = p.paid.filter(x => x !== b.month); if (b.paid) p.paid.push(b.month); } }
     else { const n = { id: b.id, item: b.item, amount: b.amount, day: b.day, month: b.month, from: b.from }; if (p) Object.assign(p, n); else l.push({ ...n, paid: [], seen: '' }); }
   });
@@ -716,7 +757,8 @@ function billsFor(m, month) {
     let state = '';
     if (!done && p.month && p.month < month) state = 'late';
     else if (!done && month === cur && from) state = td > to ? 'late' : td >= from ? 'now' : from - td <= 3 ? 'soon' : '';
-    return { ...p, from2: from, to2: to, seen, done, state };
+    const own = !p.month && (p.amts || {})[month];
+    return { ...p, amount: own || p.amount, usual: own ? p.amount : 0, from2: from, to2: to, seen, done, state };
   }).sort((a, b) => (a.from2 || 99) - (b.from2 || 99) || b.amount - a.amount);
 }
 const payWhen = (p, month) => !p.from2 ? (p.month ? 'One time' : 'Any day') : shortDay((p.month || month) + '-' + String(p.from2).padStart(2, '0')) + (p.to2 > p.from2 ? ' to ' + p.to2 : '');
@@ -727,9 +769,14 @@ const dueDay = (m, x) => { // '' when the sheet has no clear day
   const d = a ? +a[1] : b ? +b[2] : 0, mo = a ? a[2] : b ? b[1] : ''; if (!d) return '';
   return y + '-' + String(MON.split('|').indexOf(mo.toLowerCase()) + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
 };
+const r2 = n => Math.round(n * 100) / 100;
+function netDue(m, x) { // "Owed to Pat" minus what Pat owes you
+  const n = (String(x.item).match(/^owed to (.+)$/i) || [])[1], p = n && !m.local && (m.fronted && m.fronted.owesYou || []).find(y => y.person.toLowerCase() === n.trim().toLowerCase());
+  return p && p.owes > 0.004 && p.owes < x.amount ? { amount: r2(x.amount - p.owes), off: r2(p.owes), person: p.person } : { amount: x.amount, off: 0, person: '' };
+}
 function nextBill(m) { // one line on Today
   const soon = m.payables ? billsFor(m, m.today.slice(0, 7)).filter(p => p.state === 'now' || p.state === 'soon').map(p => [p.item, p.amount]) : [];
-  const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => { const d = dueDay(m, x); return d && d <= addDays(m.today, 3) && !dueDone(m, x); }).map(x => [x.item, x.amount]);
+  const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => { const d = dueDay(m, x); return d && d <= addDays(m.today, 3) && !dueDone(m, x); }).map(x => [x.item, netDue(m, x).amount]);
   const l = dues.concat(soon); if (!l.length) return '';
   return `<button class="linkrow" data-go-in="owed">${icon(['red', '🧾'])}<span class="grow">${l.length === 1 ? 'Bill' : l.length + ' bills'} due soon<small>${esc(l.map(x => x[0]).join(', '))}</small></span><b class="num">${peso0(l.reduce((t, x) => t + x[1], 0))}</b></button>`;
 }
@@ -739,6 +786,8 @@ function payForm(m) {
   return `<h2>${f.isNew ? 'Add a bill' : 'Edit bill'}</h2><div class="card">
     <div class="label" style="margin-top:0">What is it</div><input id="bItem" value="${esc(f.item)}" placeholder="Like Netflix">
     <div class="label">How much</div><input id="bAmt" inputmode="decimal" value="${esc(f.amount || '')}" placeholder="0">
+    ${f.isNew || f.month ? '' : `<div class="label">Use this amount for</div><select id="bScope"><option value="month">${esc(monthName(BM))} only</option><option value="all">Every month</option></select>
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Usually ${peso(f.usual)}. Pick “only” for a discount or a one-time change.</div>`}
     <div class="label">What day it charges</div><input id="bDay" value="${esc(f.day)}" placeholder="Like 19, or 11 to 15">
     <div class="label">How often</div><select id="bRep"><option value="">Every month</option><option value="${esc(f.month || BM)}" ${f.month ? 'selected' : ''}>Only in ${esc(monthName(f.month || BM))}</option></select>
     <div class="label">Pay from</div><select id="bFrom">${opt.map(o => `<option value="${esc(o[0])}" ${o[0] === f.from ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>
@@ -754,11 +803,11 @@ function viewPay(m) {
   // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
   const l = billsFor(m, BM).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
   const box = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? '✓' : ''}</button>`;
-  const rowOf = (done, bx, name, when, red, amt) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
-  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x);
-    return { done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: x.amount, html: rowOf(dn, box(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<div class="grow"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : x.due || '', false, x.amount) }; })
+  const rowOf = (done, bx, name, when, red, amt, ed) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}${ed && !done ? '<div class="elink">Edit</div>' : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
+  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x), n = dn ? { amount: x.amount } : netDue(m, x);
+    return { done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: n.amount, html: rowOf(dn, box(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<div class="grow"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : n.off ? `${peso(x.amount)}, minus the ${peso(n.off)} ${n.person} owes you` : x.due || '', false, n.amount) }; })
     .concat(l.map(p => ({ done: p.done, g: p.state ? 'now' : p.month && !p.from2 ? 'buy' : 'later', day: p.from2 ? BM + '-' + String(p.from2).padStart(2, '0') : '9', left: Math.max(0, p.amount - (p.spent || 0)), html: rowOf(p.done, box(p.done, `data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}"`, p.seen), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
-      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [p.month && !p.from2 ? '' : payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' && p.from2 ? 'not logged yet' : '', /company/i.test(p.from) ? 'company pays' : ''].filter(Boolean).join(', '), !p.done && p.state === 'late' && p.from2, p.amount) })));
+      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [p.month && !p.from2 ? '' : payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' && p.from2 ? 'not logged yet' : '', p.usual ? 'usually ' + peso(p.usual) : '', /company/i.test(p.from) ? 'company pays' : ''].filter(Boolean).join(', '), !p.done && p.state === 'late' && p.from2, p.amount, true) })));
   rows.sort((a, b) => a.day.localeCompare(b.day));
   const open = rows.filter(r => !r.done), paid = rows.filter(r => r.done), sum = a => a.reduce((t, r) => t + r.left, 0);
   const group = (k, title, hue) => { const a = open.filter(r => r.g === k); return a.length ? `<section class="card list tint c-${hue}"><div class="ghead"><h2>${title}</h2><b class="num">${peso0(sum(a))}</b></div>${a.map(r => r.html).join('')}</section>` : ''; };
@@ -769,7 +818,7 @@ function viewPay(m) {
   ${open.length ? '' : `<div class="card muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}
   ${paid.length ? `<div class="card list tint c-green">${fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join(''), '', ['green', '✓'])}</div>` : ''}
   <button class="btn ghost" data-act="payNew">Add a bill</button>
-  <p class="note">Tap the box when you pay one. Tap a name to change it.</p>`;
+  <p class="note">Tap the box when you pay one. Tap Edit to change the amount.</p>`;
 }
 // ---- paying a bill: ticking it asks for the details and logs it ----
 const PAYCAT = [[/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
@@ -786,8 +835,7 @@ function alreadyLogged(m, amount) { // the same amount in the last 10 days, so i
 function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done is empty when the log itself is the tick
   const old = document.getElementById('paySheet'); if (old) old.remove();
   const card = m.lists.accounts.find(a => isCredit(a) && it.item.toLowerCase().indexOf(a.toLowerCase()) === 0 && /bill/i.test(it.item)); // paying a card moves money, it isn't new spending
-  const owed = (it.item.match(/^owed to (.+)$/i) || [])[1], back = owed && (m.fronted && m.fronted.owesYou || []).find(x => x.person.toLowerCase() === owed.trim().toLowerCase());
-  const plan = Math.round(Math.max(0, it.amount - (back && back.owes > 0 && back.owes < it.amount ? back.owes : 0)) * 100) / 100;
+  const net = netDue(m, it), plan = r2(Math.max(0, net.amount));
   const accts = m.lists.accounts.filter(a => a !== card), used = (S.payAcct || {})[it.item], from = String(it.from || '').toLowerCase();
   const named = accts.filter(a => from.indexOf(a.toLowerCase()) >= 0).sort((a, b) => from.indexOf(a.toLowerCase()) - from.indexOf(b.toLowerCase()))[0];
   const acct = accts.indexOf(used) >= 0 ? used : named || (accts.indexOf(S.lastAccount) >= 0 ? S.lastAccount : accts[0] || 'Cash');
@@ -798,7 +846,7 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   d.innerHTML = `<div class="row"><h2 id="pyTitle">${esc(it.item)}</h2><button class="chip small" data-py="x">Cancel</button></div>
     ${dup ? `<div class="dupe">You already logged ${peso(dup.out)} from ${esc(dup.account)}, ${esc(shortDay(dup.date))}. If that was this bill, ${it.done ? 'tap “Just tick it”' : 'tap Cancel'} so it isn't counted twice.</div>` : ''}
     <label class="label" for="pyAmt">How much did you pay?</label><input id="pyAmt" class="payamt num" inputmode="decimal" value="${esc(plan || '')}" autocomplete="off">
-    <div class="muted" id="pyHint">${back && plan < it.amount ? `${peso(it.amount)}, minus the ${peso(back.owes)} ${esc(back.person)} owes you` : ''}</div>
+    <div class="muted" id="pyHint">${net.off ? `${peso(it.amount)}, minus the ${peso(net.off)} ${esc(net.person)} owes you. Saving this clears both.` : ''}</div>
     <div class="picks">${pick('pyAcct', 'Paid from', accts.map(a => [a, a]), acct)}${pick('pyDate', 'When', days.map((x, i) => [x, dayName(x, i)]), m.today)}${card ? '' : pick('pyCat', 'Category', [['', 'Pick one']].concat(cats.concat(cat && cats.indexOf(cat) < 0 ? [cat] : []).map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])), cat)}</div>
     <textarea id="pyNote" class="notes" rows="1" maxlength="120" placeholder="Remarks (optional)"></textarea>
     <button class="btn" data-py="log">Save and log it</button>
@@ -816,7 +864,8 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
     const note = $('#pyNote', d).value.trim(), account = $('#pyAcct', d).value, date = $('#pyDate', d).value, category = card ? '' : $('#pyCat', d).value;
     b.disabled = true; close(); ding();
     S.payAcct = { ...(S.payAcct || {}), [it.item]: account }; saveSettings();
-    await commitEntry({ date, account, description: it.item, out, category, type: card ? 'Transfer' : 'Mine', who: card || '', note: 'Bill: ' + it.item + (note ? ' · ' + note : ''), bill: true });
+    await commitEntry({ date, account, description: it.item, out: r2(out + net.off), category, type: card ? 'Transfer' : 'Mine', who: card || '', note: 'Bill: ' + it.item + (note ? ' · ' + note : ''), bill: true });
+    if (net.off) await commitEntry({ date, account, description: 'Paid back by ' + net.person, in: net.off, category: 'Payback', type: 'Payback', who: net.person, note: 'Taken off what I owed' }); // both sides settle, and the account moves by what was really sent
     gainXp(1); if (it.done) it.done(); else render(true);
     toast('Logged ' + peso(out) + ' and ticked it');
   };
@@ -825,12 +874,13 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
 }
 function viewOwed(m) {
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
+  const offOf = x => (m.bills && m.bills.dueSoon || []).some(d => !dueDone(m, d) && netDue(m, d).person === x.person);
   const bills = m.bills && m.bills.dueSoon || [], coming = m.fronted && m.fronted.coming || [];
   const list = (arr, f) => arr.length ? arr.map(f).join('') : `<div class="item muted">Nothing here.</div>`;
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
@@ -856,10 +906,10 @@ function viewSettings(m) {
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>
     <button class="btn" data-act="saveSettings">Save</button>`)}
   ${fold('sheet', sheet ? 'Google Sheet' : 'Backup', '', sheet ? `<button class="btn" data-act="syncNow">Sync now</button><p class="note">This phone keeps a copy so it works offline. Nothing is stored anywhere else.</p><button class="btn ghost" data-act="disconnect">Disconnect this phone</button>`
-    : `<p class="note" style="margin-top:0">Your data is on this phone only. Deleting the app deletes it, so back up now and then.</p>
+    : `<p class="note" style="margin-top:0">On this phone now: ${esc(spanOf(m.saved))}.<br>Your records are only on this phone, and an iPhone can lose them. Save a backup file every week.</p>
       <button class="btn" data-act="backup">Save a backup file</button><div style="height:8px"></div>
       <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label><div style="height:8px"></div>
-      <button class="btn ghost" data-act="toSheet">Switch to my Google Sheet</button><p class="note">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</p>`, sheet ? (m.updated ? 'Updated ' + esc(ago(m.updated)) : 'Not synced yet') : '')}
+      <button class="btn ghost" data-act="toSheet">Switch to my Google Sheet</button><p class="note">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</p>`, !sheet ? (backupDays() < 0 ? 'No backup yet' : backupDays() === 0 ? 'Backed up today' : 'Last backup ' + backupDays() + ' days ago') : sheet ? (m.updated ? 'Updated ' + esc(ago(m.updated)) : 'Not synced yet') : '')}
   ${fold('remind', 'Reminders', LS.get('pushOn', false) ? 'On' : 'Off', remindCard())}
   ${fold('partner', 'Partner', m.partner ? esc(m.partner.name) : '', `${sheet ? `<p class="note" style="margin-top:0">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</p>`
             : S.partnerConn ? `<button class="btn ghost" data-act="unpair">Stop sharing</button>`
@@ -930,28 +980,32 @@ function finishIntake(m) {
 }
 function pushConn() { return S.mode === 'sheet' ? S.conn : S.partnerConn; }
 function remindCard() {
-  if (LS.get('pushOn', false)) return `<div>Ipon reminds you at 9 PM if you haven't logged yet.</div>`;
+  if (LS.get('pushOn', false)) return `<div style="margin-bottom:10px">Ipon reminds you at 9 PM if you haven't logged yet.</div><button class="btn ghost" data-act="pushOn">Send me a test</button>`;
   if (!pushConn()) return `<div class="muted" style="font-size:14px">Reminders come from a Google Sheet. Connect a sheet, or scan your partner's code, to turn them on.</div>`;
   if (!('Notification' in window) || !('PushManager' in window) || !navigator.standalone && !matchMedia('(display-mode: standalone)').matches)
     return `<div class="muted" style="font-size:14px">Open Ipon from its Home Screen icon to turn on reminders. (iPhone only allows reminders there.)</div>`;
+  getPushKey();
   return `<div class="muted" style="font-size:14px;margin-bottom:10px">A nudge at 9 PM if you haven't logged. It never shows amounts.</div><button class="btn ghost" data-act="pushOn">Turn on reminders</button>`;
 }
+// The sheet's public push key, fetched when Me opens so the tap can go straight to the iPhone's own question.
+let pushKey = null;
+function getPushKey() { if (!pushKey) pushKey = call(pushConn(), { action: 'push_key' }).then(r => r.key || '').catch(() => { pushKey = null; return null; }); return pushKey; }
 function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
 async function enablePush() {
   const perm = await Notification.requestPermission(); // first, while the tap still counts
   if (perm !== 'granted') return toast('Reminders blocked. Allow them in Settings > Notifications > Ipon.');
   try {
-    let cfg = LS.get('pushcfg', null);
-    if (!cfg) { const r = await call(pushConn(), { action: 'push_config' }); cfg = r.web; if (cfg) LS.set('pushcfg', cfg); }
-    if (!cfg) return toast("Reminders aren't set up in the sheet yet.");
-    if (!window.firebase) { await loadScript('vendor/firebase-app-compat.js'); await loadScript('vendor/firebase-messaging-compat.js'); }
-    if (!firebase.apps.length) firebase.initializeApp({ apiKey: cfg.apiKey, projectId: cfg.projectId, messagingSenderId: cfg.messagingSenderId, appId: cfg.appId });
-    const reg = await navigator.serviceWorker.ready;
-    const token = await firebase.messaging().getToken({ vapidKey: cfg.vapidKey, serviceWorkerRegistration: reg });
-    const r = await call(pushConn(), { action: 'push_add', token });
+    const key = await getPushKey();
+    if (key === null) return toast('No signal. Try again when you are online.');
+    if (!key) { pushKey = null; return toast('The sheet needs its update first.'); }
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    const reg = await navigator.serviceWorker.ready, old = await reg.pushManager.getSubscription();
+    if (old) await old.unsubscribe();
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    const r = await call(pushConn(), { action: 'push_add', endpoint: sub.endpoint });
     if (!r.ok) throw new Error(r.error);
-    LS.set('pushOn', true); toast('Reminders on'); render(true);
-  } catch (e) { toast('Could not turn on reminders. Try again with signal.'); }
+    LS.set('pushOn', true); toast('Reminders on. A first one is on its way now.'); render(true);
+  } catch (e) { toast('Reminders did not turn on: ' + String(e.message || e).slice(0, 80)); }
 }
 function listEditor(key, title, help, ph) {
   return `<div class="sect"><div style="font-weight:700">${esc(title)}</div><div class="muted" style="font-size:13px;margin:2px 0 10px">${esc(help)}</div>
@@ -962,12 +1016,12 @@ function renderWelcome() {
   document.body.classList.add('welcome');
   $('#screen').innerHTML = `<h1>Hi, I'm Ipon!</h1>
   <div class="stage" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div><div class="bubble">I grow fluffier when you log and stay on budget.</div>
-  <h2>Where should your money live?</h2>
+  ${foundCard()}<h2>Where should your money live?</h2>
   <button class="card" style="width:100%;text-align:left" data-act="startLocal"><b>On this phone</b><div class="muted" style="font-size:14px;margin-top:4px">Easiest. No account, works offline. Only you see it.</div></button>
   <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>
   <p class="muted" style="text-align:center;font-size:13px">You can change this later in Me.</p>`;
   startBreath();
-  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go(S.profileDone ? 'today' : 'intake'); } else scan('owner'); };
+  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'openFound') openFound(); else if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go(S.profileDone ? 'today' : 'intake'); } else scan('owner'); };
 }
 
 // ---------------- actions ----------------
@@ -991,17 +1045,17 @@ function bind(m) {
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
-    if (t.dataset.dir) { const toIn = t.dataset.dir === 'in'; if ((IN_TYPES.indexOf(F.type) >= 0) !== toIn) { F.type = toIn ? 'Income' : 'Mine'; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
+    if (t.dataset.dir) { const dir = t.dataset.dir, now = F.type === 'Transfer' ? 'move' : IN_TYPES.indexOf(F.type) >= 0 ? 'in' : 'out'; if (now !== dir) { F.type = { in: 'Income', move: 'Transfer', out: 'Mine' }[dir]; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
     if (t.dataset.bt) { BT = t.dataset.bt; PF = null; return render(); }
     if (t.dataset.bm) { BM = addMonth(BM, +t.dataset.bm); return render(); }
     if (t.dataset.pay) {
-      const p = (m.payables || []).find(x => x.id === t.dataset.pay); if (!p) return;
+      const p = billsFor(m, BM).find(x => x.id === t.dataset.pay); if (!p) return;
       const set = paid => payDo(m, { action: 'pay_tick', id: p.id, month: p.month || BM, paid });
       if (t.dataset.on) { set(false); return toast('Unticked. If you logged it, that entry is still in your log.'); }
       return askPay(m, { item: p.item, amount: Math.max(0, p.amount - (p.spent || 0)), from: p.from, done: () => set(true) });
     }
     if (t.dataset.due) { const x = m.bills.dueSoon.find(y => y.item === t.dataset.due); return x && askPay(m, { item: x.item, amount: x.amount }); }
-    if (t.dataset.payedit) { PF = { ...m.payables.find(p => p.id === t.dataset.payedit) }; return render(); }
+    if (t.dataset.payedit) { const p = m.payables.find(x => x.id === t.dataset.payedit); PF = { ...p, usual: p.amount, amount: !p.month && (p.amts || {})[BM] || p.amount }; return render(); }
     if (t.dataset.tick) {
       let it = null, sec = ''; m.plan.sections.forEach(s => s.items.forEach(i => { if (String(m.local ? i.id : i.row) === t.dataset.tick) { it = i; sec = s.name || ''; } }));
       if (!it || it.paid || it.seen || it.dollars || /coming in/i.test(sec)) return tick(m, t.dataset.tick, t.dataset.item);
@@ -1018,6 +1072,7 @@ function bind(m) {
     if (t.dataset.hm) { HM = addMonth(HM, +t.dataset.hm); return render(); }
     if (t.dataset.sdel) { scanKeep(); SC.res.splice(+t.dataset.sdel, 1); return render(true); }
     const act = t.dataset.act;
+    if (act === 'moveMoney') { F = { ...newForm(m), type: 'Transfer' }; return go('log'); }
     if (act === 'openScan') { SC = { kind: SC.kind, text: '', res: null }; return go('scan'); }
     if (act === 'scanRead') {
       SC.text = $('#stext').value;
@@ -1069,6 +1124,7 @@ function bind(m) {
     if (act === 'toSheet') return scan('owner');
     if (act === 'unpair') { delete S.partnerConn; LS.del('partnerGlimpse'); saveSettings(); return render(true); }
     if (act === 'backup') return backup();
+    if (act === 'openFound') return openFound();
     if (act === 'payNew') { PF = { isNew: true, id: uid(), item: '', amount: '', day: '', month: '', from: '' }; return render(); }
     if (act === 'payCancel') { PF = null; return render(); }
     if (act === 'payDel') { if (!confirm('Remove ' + PF.item + ' from your bills?')) return; const id = PF.id; PF = null; return payDo(m, { action: 'pay_del', id }); }
@@ -1076,8 +1132,14 @@ function bind(m) {
       const item = $('#bItem').value.trim(), amount = +$('#bAmt').value.replace(/[₱,\s]/g, '');
       if (!item) return toast('Type what it is first');
       if (!(amount > 0)) return toast('Type how much it is');
-      const body = { action: 'pay_save', id: PF.id, item, amount, day: $('#bDay').value.trim(), month: $('#bRep').value, from: $('#bFrom').value };
-      PF = null; toast('Saved'); return payDo(m, body);
+      const f = PF, rep = $('#bRep').value, only = !rep && $('#bScope') && $('#bScope').value === 'month';
+      const body = { action: 'pay_save', id: f.id, item, amount: only ? f.usual : amount, day: $('#bDay').value.trim(), month: rep, from: $('#bFrom').value };
+      const moved = f.isNew || ['item', 'day', 'month', 'from'].some(k => (body[k] || '') !== (f[k] || '')) || body.amount !== f.usual;
+      const had = (f.amts || {})[BM] || 0, want = only && amount !== f.usual ? amount : 0;
+      PF = null; toast(want ? `Saved for ${monthName(BM)} only` : 'Saved');
+      if (moved) payDo(m, body);
+      if (want !== had && !f.isNew) payDo(m, { action: 'pay_month', id: f.id, month: BM, amount: want });
+      return render(true);
     }
     if (act === 'addPlan') {
       const item = $('#pItem').value.trim(), amount = +$('#pAmt').value || 0; if (!item) return;
@@ -1112,6 +1174,7 @@ async function saveEntry(m) {
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
   const cat = isIn ? (F.type === 'Payback' ? 'Payback' : F.cat || 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
   if (!isIn && F.type !== 'Transfer' && F.type !== 'Fronted' && !F.cat) return toast('Pick what it was first');
+  if (F.type === 'Transfer' && (!F.who || F.who === F.acct)) return toast('Pick the account it went to');
   const who = WHO_TYPES.indexOf(F.type) >= 0 || F.type === 'Transfer' ? F.who : '';
   const label = F.type === 'Transfer' ? (who ? (isCredit(who) ? 'Paid ' + who : 'Moved to ' + who) : 'Moved to another account') : F.type === 'Fronted' ? 'Paid for ' + (who || 'someone') : F.type === 'Payback' ? 'Paid back by ' + (who || 'someone') : cat;
   const entry = { date: F.date, account: F.acct, description: label || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who, note: F.what };
@@ -1154,9 +1217,9 @@ function editRow(r) {
 }
 async function commitEntry(e) {
   const cid = uid();
-  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: '', out: e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}) };
+  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: e.in || '', out: e.in ? '' : e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}) };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
-  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: 0, out: +entry.out, made: Date.now() });
+  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
 }
 async function tick(m, id, item) {
   if (m.local) { const all = await dbAll('plan'); const it = all.find(x => x.id === id); if (it) { it.paid = !it.paid; await dbPut('plan', it); } return render(true); }
@@ -1165,13 +1228,12 @@ async function tick(m, id, item) {
   enqueue('tick', { action: 'tick', row, item, paid: !cur }); render(true);
 }
 async function backup() {
-  const data = { app: 'ipon', version: VERSION, made: new Date().toISOString(), settings: { ...S, conn: undefined, partnerConn: undefined } };
-  for (const s of ['tx', 'plan', 'owed', 'bills', 'quiet']) data[s] = await dbAll(s);
+  const data = await snapshot();
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const name = 'ipon-backup-' + todayYmd() + '.json';
   const file = new File([blob], name, { type: 'application/json' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; } }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); LS.set('backupAt', Date.now()); toast('Backup made'); return render(true); } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); LS.set('backupAt', Date.now()); render(true);
 }
 async function restore(file) {
   if (!file) return;
@@ -1179,8 +1241,7 @@ async function restore(file) {
     const d = JSON.parse(await file.text());
     if (d.app !== 'ipon') throw new Error('not an Ipon backup');
     if (!confirm('Replace what is on this phone with the backup from ' + (d.made || '').slice(0, 10) + '?')) return;
-    for (const s of ['tx', 'plan', 'owed', 'bills', 'quiet']) { await dbClear(s); for (const o of d[s] || []) await dbPut(s, o); }
-    S = { ...S, ...d.settings, mode: 'local' }; saveSettings(); toast('Backup restored'); render();
+    await putBack(d); FOUND = null; toast('Backup restored'); render();
   } catch (e) { toast('That file is not an Ipon backup'); }
 }
 
@@ -1269,4 +1330,4 @@ if ('serviceWorker' in navigator) {
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
 if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
-render(); sync();
+render(); sync(); lookForRecords(); touchSafe();

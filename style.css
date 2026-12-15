@@ -197,3 +197,5 @@ summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); 
 #paySheet #pyHint { font-size: 13px; min-height: 18px; margin: 5px 4px 8px; } #paySheet .picks > :nth-child(3) { grid-column: 1 / -1; }
 #paySheet .btn { margin-top: 10px; } .dupe { background: color-mix(in srgb, var(--amber) 20%, var(--card)); border-radius: 14px; padding: 11px 13px; font-size: 14px; margin-top: 12px; }
 @media (prefers-color-scheme: dark) { .btn.good, .check.on { background: #1c9d5c; border-color: #1c9d5c; } }
+
+.elink { font-size: 13px; color: var(--soft); text-decoration: underline; text-underline-offset: 2px; margin-top: 2px; }
