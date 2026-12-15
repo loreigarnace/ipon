@@ -116,7 +116,47 @@
     return out;
   }
 
-  var IponScan = { parseReceipt: parseReceipt, parseList: parseList, guessCategory: guessCategory };
+  // Screenshots of a banking or e-wallet app (GCash, Maya, RCBC, GoTyme...): amount, in or out, account, date, who.
+  var MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  var SHOT_AMT = /total\s*amount|amount\s*(?:sent|paid|received|transferred|due)?|you\s*(?:sent|paid|received)|total\b|payment/i;
+  var SHOT_NOT = /fee|charge|balance|available|limit|points|cashback|discount|ref|reference|no\.|number|acct|account\s*no/i;
+  var IN_WORDS = /\breceived\b|you\s*got|incoming|cash\s*in|credited|deposit(?:ed)?|money\s*in|refund|from\s*:?\s*[A-Z]/i;
+  var OUT_WORDS = /\bsent\b|\bpaid\b|payment|transfer\s*to|send\s*money|you\s*sent|paid\s*to|purchase|bills?\s*pay|debited|withdraw/i;
+  function shotDate(text, today) {
+    var t = String(text), m, y, mo, d;
+    if ((m = t.match(new RegExp('(' + MONTH + ')\\s*(\\d{1,2}),?\\s*(\\d{4})', 'i')))) { mo = MON[m[1].slice(0, 3).toLowerCase()]; d = +m[2]; y = +m[3]; }
+    else if ((m = t.match(new RegExp('(\\d{1,2})\\s*(' + MONTH + '),?\\s*(\\d{4})', 'i')))) { d = +m[1]; mo = MON[m[2].slice(0, 3).toLowerCase()]; y = +m[3]; }
+    else if ((m = t.match(/(\d{4})-(\d{2})-(\d{2})/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+    else if ((m = t.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/))) { mo = +m[1]; d = +m[2]; y = +m[3]; if (y < 100) y += 2000; if (mo > 12) { var x = mo; mo = d; d = x; } }
+    if (!mo || !d || !y || mo > 12 || d > 31) return '';
+    var ymd = y + '-' + (mo < 10 ? '0' : '') + mo + '-' + (d < 10 ? '0' : '') + d;
+    return today && ymd > today ? '' : ymd;
+  }
+  function parseShot(text, accounts, today) {
+    var raw = String(text || ''), lines = raw.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean), i, amount = null, sure = false;
+    for (i = 0; i < lines.length && amount === null; i++) {
+      if (!SHOT_AMT.test(lines[i]) || SHOT_NOT.test(lines[i])) continue;
+      var v = lineAmount(lines, i); if (v !== null && v > 0) { amount = v; sure = true; }
+    }
+    if (amount === null) for (i = 0; i < lines.length && amount === null; i++) {
+      if (SHOT_NOT.test(lines[i]) || !/₱|PHP|\bP\s?\d/i.test(lines[i])) continue;
+      var a = amounts(lines[i]); if (a.length && a[0].v > 0) amount = a[0].v;
+    }
+    var low = raw.toLowerCase(), account = '';
+    (accounts || []).forEach(function (n) { var at = low.indexOf(String(n).toLowerCase()); if (n && at >= 0 && (!account || at < low.indexOf(account.toLowerCase()))) account = n; });
+    var isIn = IN_WORDS.test(raw) && !/you\s*sent|transfer\s*to|paid\s*to|sent\s*to/i.test(raw);
+    if (!IN_WORDS.test(raw) && !OUT_WORDS.test(raw)) isIn = false;
+    var who = '', wm;
+    for (i = 0; i < lines.length && !who; i++) {
+      if ((wm = lines[i].match(/^(?:sent\s*to|send\s*to|transfer\s*to|paid\s*to|to|recipient|merchant|from|sender|received\s*from)\b\s*:?\s*(.*)$/i))) {
+        who = (wm[1] || lines[i + 1] || '').replace(/[^A-Za-z .'&-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+      }
+    }
+    if (!who && (wm = raw.match(/\b(?:from|to)\s+([A-Z][A-Za-z.'&-]+(?:\s+[A-Z][A-Za-z.'&-]*){0,3})/))) who = wm[1].trim();
+    return { amount: amount, sure: sure, dir: isIn ? 'in' : 'out', account: account, date: shotDate(raw, today), who: who, category: isIn ? '' : guessCategory(raw) };
+  }
+
+  var IponScan = { parseReceipt: parseReceipt, parseList: parseList, parseShot: parseShot, guessCategory: guessCategory };
   if (typeof window !== 'undefined') window.IponScan = IponScan;
   if (typeof module !== 'undefined') module.exports = IponScan;
 })();

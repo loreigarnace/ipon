@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -87,7 +87,7 @@ function totalsOf(all, today, limit) {
   Object.keys(byDay).forEach(d => { if (byDay[d] > limit) { t.overDays++; t.overTotal += byDay[d] - limit; } });
   return t;
 }
-function acctSums(all) { const s = {}; all.forEach(r => { const a = r.account || 'Cash'; s[a] = (s[a] || 0) + (+r.in || 0) - (+r.out || 0); }); return s; }
+function acctSums(all) { const s = {}; all.forEach(r => { const a = r.account || 'Cash'; s[a] = (s[a] || 0) + (+r.in || 0) - (+r.out || 0); if (r.type === 'Transfer' && r.who && +r.out) s[r.who] = (s[r.who] || 0) + (+r.out); }); return s; }
 const daysIn = ymd => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7), 0)).getUTCDate();
 
 // ---------------- the model every screen draws from ----------------
@@ -110,7 +110,8 @@ async function model() {
     const plan = base.plan ? JSON.parse(JSON.stringify(base.plan)) : null;
     if (plan) queue.filter(x => x.kind === 'tick').forEach(x => plan.sections.forEach(s => s.items.forEach(i => { if (i.row === x.body.row) i.paid = x.body.paid; })));
     const rows = (base.today === today ? base.todayRows : []).concat(pendingLogs.filter(r => r.date === today));
-    const limit = base.limit || 1000;
+    const limQ = queue.filter(x => x.kind === 'limit').pop();
+    const limit = (limQ && limQ.body.limit) || base.limit || 1000;
     const t0 = base.totals || totalsOf([], today, limit), totals = { ...t0 };
     if (!base.totals || base.today !== today) Object.assign(totals, totalsOf(pendingLogs, today, limit), { lastPay: t0.lastPay });
     else pendingLogs.forEach(r => {
@@ -118,8 +119,13 @@ async function model() {
       if (r.type === 'Income' && r.in > 0 && r.date > (totals.lastPay || '')) { totals.lastPay = r.date; totals.sincePay = 0; }
       if (totals.lastPay && r.date >= totals.lastPay && SPEND_TYPES[r.type]) totals.sincePay += r.out;
     });
-    const pend = acctSums(pendingLogs);
-    const balances = (base.balances || []).map(b => ({ account: b.account, balance: b.balance + (pend[b.account] || 0) }));
+    // unsent balance changes win; logs queued after one move it, logs before it were already in the typed figure
+    const bal = {}; (base.balances || []).forEach(b => { bal[b.account] = b.balance; });
+    queue.forEach(x => {
+      if (x.kind === 'bal') { if (x.body.clear) delete bal[x.body.account]; else bal[x.body.account] = x.body.amount; }
+      if (x.kind === 'log') { const d = acctSums([x.body]); Object.keys(d).forEach(a => { if (a in bal) bal[a] += d[a]; }); }
+    });
+    const balances = Object.keys(bal).map(a => ({ account: a, balance: bal[a] }));
     return { today, limit, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted: base.fronted, bills: base.bills,
              lists: base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, partner: base.partner,
              updated: c && c.now, waiting: queue.length, ...mood(days, today, limit, quiet) };
@@ -157,12 +163,16 @@ async function sync() {
   syncing = true;
   try {
     if (S.mode === 'sheet' && S.conn) {
-      let q = LS.get('queue', []);
-      while (q.length) {
-        const item = q[0];
+      const held = {}; // changes the sheet's older script can't take yet stay on the phone and go later
+      for (;;) {
+        const item = LS.get('queue', []).find(x => !held[x.id]); if (!item) break;
         const r = await call(S.conn, item.body);
+        if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
         if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { toast('Could not send: ' + (r.error || 'unknown')); }
-        q = LS.get('queue', []).filter(x => x.id !== item.id); LS.set('queue', q);
+        let q = LS.get('queue', []).filter(x => x.id !== item.id);
+        if (item.kind === 'log' && r.ok) { const d = acctSums([item.body]); // a balance still waiting must count entries that went ahead of it
+          q = q.map(x => held[x.id] && x.kind === 'bal' && !x.body.clear && d[x.body.account] ? { ...x, body: { ...x.body, amount: Math.round((x.body.amount + d[x.body.account]) * 100) / 100 } } : x); }
+        LS.set('queue', q);
       }
       const s = await call(S.conn, { action: 'summary' });
       if (s.ok) LS.set('cache', s);
@@ -314,9 +324,13 @@ async function render(keepScroll) {
 function balanceCard(m) {
   const b = m.balances || [];
   if (!b.length) return `<button class="card setbal" data-go-in="settings" data-to="bal"><div><b>See your balance here</b><div class="muted" style="font-size:14px;margin-top:2px">Type what's in each account once. Every entry after that updates it.</div></div><span class="chev">›</span></button>`;
-  const total = b.reduce((t, x) => t + x.balance, 0);
-  return `<div class="card"><div class="muted">Your balance</div><div class="big num" style="${total < 0 ? 'color:var(--bad)' : ''}">${peso(total)}</div>
-    <div class="accts">${b.slice().sort((x, y) => y.balance - x.balance).map(x => `<div class="row"><span>${esc(x.account)}</span><span class="num" style="${x.balance < 0 ? 'color:var(--bad)' : ''}">${peso(x.balance)}</span></div>`).join('')}</div></div>`;
+  const own = b.filter(x => !isCredit(x.account)), cr = b.filter(x => isCredit(x.account));
+  const total = own.reduce((t, x) => t + x.balance, 0), owe = cr.reduce((t, x) => t + Math.max(0, -x.balance), 0);
+  const red = v => v < 0 ? 'color:var(--bad)' : '';
+  return `<div class="card"><div class="muted">Your balance</div><div class="big num" style="${red(total)}">${peso(total)}</div>
+    <div class="accts">${own.slice().sort((x, y) => y.balance - x.balance).map(x => `<div class="row"><span>${esc(x.account)}</span><span class="num" style="${red(x.balance)}">${peso(x.balance)}</span></div>`).join('')}
+    ${cr.map(x => `<div class="row"><span>${esc(x.account)} <span class="muted" style="font-size:13px">you owe</span></span><span class="num" style="${x.balance < 0 ? 'color:var(--bad)' : ''}">${peso(Math.max(0, -x.balance))}</span></div>`).join('')}</div>
+    ${owe > 0 ? `<div class="mrow"><span>Left after paying what you owe</span><b class="num" style="${red(total - owe)}">${peso(total - owe)}</b></div>` : ''}</div>`;
 }
 function monthCard(m) {
   const t = m.totals || {}, budget = m.limit * daysIn(m.today), left = budget - (t.monthMine || 0);
@@ -344,7 +358,7 @@ function viewToday(m) {
     <div class="row" style="align-items:baseline"><span class="big">${peso(spent)}</span><span class="muted num">of ${peso(m.limit)}</span></div>
     <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
     <div class="num" style="font-weight:600;${spent > m.limit ? 'color:var(--bad)' : ''}">${spent > m.limit ? 'Over by ' + peso(spent - m.limit) : peso(m.limit - spent) + ' left'}</div>
-    ${outside ? `<div class="outside"><span>Spent outside your budget today</span><b class="num">${peso(outside)}</b></div>
+    ${outside ? `<div class="outside"><span>Outside your budget today</span><b class="num">${peso(outside)}</b></div>
       <div class="muted" style="font-size:13px;margin-top:2px">Family, one-offs and money you paid for others. It still leaves your balance.</div>`
       : `<div class="muted" style="font-size:13px;margin-top:4px">One-offs, family, fronted and transfers don't count here.</div>`}
   </div>
@@ -365,7 +379,8 @@ function rowHtml(r) {
   const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1;
   return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
-    <div class="s">${esc([r.account, r.category, r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div></div>
+    <div class="s">${esc([r.account, r.category !== (r.what || r.description) ? r.category : '', r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div>
+    ${r.note && r.note !== (r.what || r.description) ? `<div class="s note">${esc(r.note)}</div>` : ''}</div>
     <div class="num" style="font-weight:650;${inA ? 'color:var(--good)' : ''}">${inA ? '+' + peso(inA) : '−' + peso(out)}</div>
     ${r.pending ? '<span class="pill">waiting</span>' : ''}</div>`;
 }
@@ -406,17 +421,18 @@ function viewLog(m) {
     <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
   const tiles = [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
   if (F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted')
-    tiles.push(pick('cat', isIn ? 'What for' : 'Spent on', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
+    tiles.push(pick('cat', isIn ? 'What for' : 'What was it', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
   if (WHO_TYPES.indexOf(F.type) >= 0)
     tiles.push(pick('who', F.type === 'Payback' ? 'Who paid you' : F.type === 'Family' ? 'For who' : 'Who', [['', 'Pick one'], ...m.lists.people.map(p => [p, p])], F.who));
   tiles.push(pick('acct', isIn ? 'Into' : F.type === 'Transfer' ? 'From' : 'Paid from', accts.map(a => [a, a]), F.acct));
+  if (F.type === 'Transfer') tiles.push(pick('who', 'To', [['', 'Pick one'], ...accts.filter(a => a !== F.acct).map(a => [a, a + (isCredit(a) ? ' (paying it off)' : '')])], F.who));
   tiles.push(pick('date', 'When', days.map((d, i) => [d, dayName(d, i)]), F.date, dayName(F.date, days.indexOf(F.date))));
-  return `${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
+  return `${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn ? '' : 'on'}">Money out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">Money in</button></div>
-    <button class="chip icon" data-act="openScan" aria-label="Scan a receipt or list">📷</button></div>
+    <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
   <div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(F.amt) : '<span class="muted">₱0</span>'}</div>
   <div class="picks">${tiles.join('')}</div>
-  <input id="what" placeholder="${isIn ? 'Note, like who it was from (optional)' : 'What was it? (optional)'}" value="${esc(F.what)}" autocomplete="off" enterkeyhint="done">
+  <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isIn ? 'Save money in' : 'Save'}</button>
   ${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
@@ -454,7 +470,8 @@ function viewHistory(m) {
     <div class="muted" style="font-size:13px;margin:0 4px">${h.rows.length} entries</div>
     ${list || '<div class="card muted">Nothing logged this month.</div>'}`;
 }
-let SC = { kind: 'receipt', text: '', res: null };
+const SHOT_READY = false; // on once the on-phone text reader is in vendor/tesseract
+let SC = { kind: SHOT_READY ? 'shot' : 'receipt', text: '', res: null };
 function viewScan(m) {
   const cats = m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c));
   const catSel = (i, cur) => `<select data-scat="${i}">${['', ...cats].map(c => `<option ${c === cur ? 'selected' : ''} value="${esc(c)}">${c ? esc(c) : 'Pick one'}</option>`).join('')}</select>`;
@@ -477,8 +494,16 @@ function viewScan(m) {
       <button class="btn" style="margin-top:12px" data-act="scanSaveList">Add all ${SC.res.length} (${peso(SC.res.reduce((t, x) => t + (+x.amount || 0), 0))})</button>`
       : `<div class="card">I couldn't find any amounts. Each line needs a number, like "bigas 250".</div>`;
   }
+  const tabs = `<div class="seg">${SHOT_READY ? `<button data-skind="shot" class="${SC.kind === 'shot' ? 'on' : ''}">Screenshot</button>` : ''}<button data-skind="receipt" class="${SC.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-skind="list" class="${SC.kind === 'list' ? 'on' : ''}">Written list</button></div>`;
+  if (SC.kind === 'shot') return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>${tabs}
+  <div class="card scanhelp"><b>Log from a screenshot</b><ol>
+    <li>Take a screenshot of the payment in your bank or e-wallet app (GCash, Maya, RCBC…).</li>
+    <li>Tap <b>Choose screenshot</b> and pick it.</li>
+    <li>Ipon fills in the entry. Check it, fix anything, then tap <b>Save</b>.</li></ol>
+    <div class="muted" style="font-size:13px">Ipon reads it right on your phone. The picture is never sent or kept.</div></div>
+  <label class="btn" style="display:block;text-align:center;margin-top:10px">${SC.busy ? 'Reading…' : 'Choose screenshot'}<input type="file" id="shotIn" accept="image/*" hidden ${SC.busy ? 'disabled' : ''}></label>`;
   return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>
-  <div class="seg"><button data-skind="receipt" class="${SC.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-skind="list" class="${SC.kind === 'list' ? 'on' : ''}">Written list</button></div>
+  ${tabs}
   <div class="card scanhelp"><b>How to scan</b><ol>
     <li>Tap the box below once.</li><li>Tap <b>Scan Text</b> <span class="sticon">⌗</span> (it pops up above the box or on the keyboard).</li>
     <li>Point your camera at the ${SC.kind === 'receipt' ? 'receipt' : 'list'}, then tap <b>Insert</b>.</li></ol>
@@ -565,27 +590,31 @@ function readProfile(m) {
   S.name = $('#sName').value.trim(); S.familyBudget = +$('#sFam').value || 0;
   const lim = Math.round((+$('#sLimit').value || 0) * 100) / 100;
   if (lim > 0 && lim !== m.limit) {
-    if (S.mode === 'sheet') { enqueue('limit', { action: 'set_limit', limit: lim }); const c = LS.get('cache', null); if (c) { c.limit = lim; LS.set('cache', c); } }
+    if (S.mode === 'sheet') enqueue('limit', { action: 'set_limit', limit: lim });
     S.limit = lim;
   }
   saveSettings();
 }
+// Credit accounts (Atome, cards, pay-later) hold what you owe, not money you have.
+const CREDIT_GUESS = /atome|billease|spaylater|ggives|gloan|tendopay|home ?credit|credit|card\b/i;
+function isCredit(a) { return S.credit ? S.credit.indexOf(a) >= 0 : CREDIT_GUESS.test(a); }
 function balanceInputs(m) {
   const set = {}; (m.balances || []).forEach(b => { set[b.account] = b.balance; });
   const accts = m.lists.accounts.slice(); Object.keys(set).forEach(a => { if (accts.indexOf(a) < 0) accts.push(a); });
-  return accts.map(a => `<label class="balrow"><span>${esc(a)}</span><input data-bal="${esc(a)}" inputmode="decimal" placeholder="₱0" value="${a in set ? Math.round(set[a] * 100) / 100 : ''}"></label>`).join('');
+  return accts.map(a => { const cr = isCredit(a), v = a in set ? Math.round((cr ? -set[a] : set[a]) * 100) / 100 : '';
+    return `<div class="balrow"><span>${esc(a)}<button class="credit ${cr ? 'on' : ''}" data-credit="${esc(a)}">${cr ? 'Credit · you owe' : 'Mark as credit'}</button></span><input data-bal="${esc(a)}" inputmode="decimal" placeholder="${cr ? 'Owe ₱0' : '₱0'}" value="${v}" aria-label="${esc(a)}${cr ? ' amount you owe' : ' balance'}"></div>`; }).join('');
 }
 function saveBalances(m, quiet) {
+  if ($('#sName')) readProfile(m);
   const had = {}; (m.balances || []).forEach(b => { had[b.account] = b.balance; });
   let n = 0;
   document.querySelectorAll('[data-bal]').forEach(el => {
-    const a = el.dataset.bal, raw = el.value.replace(/[₱,\s]/g, ''), v = Math.round(+raw * 100) / 100;
+    const a = el.dataset.bal, raw = el.value.replace(/[₱,\s]/g, ''), v = Math.round(+raw * (isCredit(a) ? -1 : 1) * 100) / 100;
     const clear = raw === '' && a in had, change = raw !== '' && isFinite(v) && v !== had[a];
     if (!clear && !change) return;
     n++;
     if (S.mode === 'sheet') {
-      enqueue('bal', clear ? { action: 'set_balance', account: a, clear: true } : { action: 'set_balance', account: a, amount: v });
-      const c = LS.get('cache', null); if (c) { c.balances = (c.balances || []).filter(b => b.account !== a); if (!clear) c.balances.push({ account: a, balance: v - (acctSums(LS.get('queue', []).filter(x => x.kind === 'log').map(x => x.body))[a] || 0) }); LS.set('cache', c); }
+      const q = LS.get('queue', []); q.push({ id: uid(), kind: 'bal', body: clear ? { action: 'set_balance', account: a, clear: true } : { action: 'set_balance', account: a, amount: v } }); LS.set('queue', q);
     } else {
       S.bal = S.bal || {};
       if (clear) delete S.bal[a];
@@ -659,10 +688,17 @@ function renderWelcome() {
 // ---------------- actions ----------------
 function bind(m) {
   const sc = $('#screen');
+  sc.oninput = e => { const t = e.target; // name and family budget save as you type
+    if (t.id === 'sName') { S.name = t.value.trim(); saveSettings(); }
+    if (t.id === 'sFam') { S.familyBudget = +t.value || 0; saveSettings(); } };
   sc.onchange = e => {
-    const t = e.target; if (!t.dataset || !t.dataset.f || !F) return;
+    const t = e.target;
+    if (t.id === 'sLimit' && route === 'settings') { readProfile(m); return toast('Daily limit saved'); }
+    if (t.id === 'shotIn' && t.files && t.files[0]) return fromShot(m, t.files[0]);
+    if (!t.dataset || !t.dataset.f || !F) return;
     F[t.dataset.f] = t.value; F.what = $('#what') ? $('#what').value : F.what;
-    if (t.dataset.f === 'type' && WHO_TYPES.indexOf(t.value) < 0) F.who = '';
+    if (t.dataset.f === 'type' && (WHO_TYPES.indexOf(t.value) < 0 || t.value === 'Transfer')) F.who = '';
+    if (t.dataset.f === 'acct' && F.type === 'Transfer' && F.who === t.value) F.who = '';
     render();
   };
   sc.onclick = async e => {
@@ -711,6 +747,7 @@ function bind(m) {
       if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
       ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
+    if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
     if (act === 'saveLists') {
       const sp = v => v.split(',').map(s => s.trim()).filter(Boolean);
@@ -755,9 +792,11 @@ async function saveEntry(m) {
   if (!(amount > 0)) return toast('Type an amount first');
   const isIn = IN_TYPES.indexOf(F.type) >= 0;
   const cat = isIn ? (F.type === 'Payback' ? 'Payback' : F.cat || 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
-  const entry = { date: F.date, account: F.acct, description: F.what || cat || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who: WHO_TYPES.indexOf(F.type) >= 0 ? F.who : '' };
+  if (!isIn && F.type !== 'Transfer' && F.type !== 'Fronted' && !F.cat) return toast('Pick what it was first');
+  const who = WHO_TYPES.indexOf(F.type) >= 0 || F.type === 'Transfer' ? F.who : '';
+  const label = F.type === 'Transfer' ? (who ? (isCredit(who) ? 'Paid ' + who : 'Moved to ' + who) : 'Moved to another account') : F.type === 'Fronted' ? 'Paid for ' + (who || 'someone') : F.type === 'Payback' ? 'Paid back by ' + (who || 'someone') : cat;
+  const entry = { date: F.date, account: F.acct, description: label || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who, note: F.what };
   if (F.edit) return saveEdit(F.edit, entry);
-  entry.note = '';
   const cid = uid();
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
@@ -791,7 +830,7 @@ async function deleteEdit(r) {
 function editRow(r) {
   if (r.pending) return toast('Still sending this one. Try again in a moment.');
   if (S.mode === 'sheet' && !r.row) return toast('Sync first, then try again.');
-  F = { amt: String(+r.in || +r.out || ''), type: r.type || 'Mine', cat: r.category || '', acct: r.account || 'Cash', who: r.who || '', what: r.what || r.description || '', date: r.date, edit: r, back: route };
+  F = { amt: String(+r.in || +r.out || ''), type: r.type || 'Mine', cat: r.category || '', acct: r.account || 'Cash', who: r.who || '', what: r.note || ((r.what || r.description) !== r.category && !/^(Paid for|Paid back by|Moved to|Paid \S+$)/.test(r.what || r.description || '') ? r.what || r.description || '' : ''), date: r.date, edit: r, back: route };
   go('log');
 }
 async function commitEntry(e) {
@@ -827,6 +866,27 @@ async function restore(file) {
 }
 
 // ---------------- QR scanning (inside the installed app) ----------------
+// Screenshot → entry. The text reader runs on the phone (vendor/tesseract); nothing leaves it.
+const TESS = 'vendor/tesseract/';
+async function shotText(file) {
+  if (!window.Tesseract) await loadScript(TESS + 'tesseract.min.js');
+  const abs = f => new URL(TESS + f, location.href).href;
+  const w = await Tesseract.createWorker('eng', 1, { workerPath: abs('worker.min.js'), corePath: abs(''), langPath: abs(''), gzip: true, workerBlobURL: false, cacheMethod: 'none' });
+  try { return (await w.recognize(file)).data.text; } finally { w.terminate(); }
+}
+async function fromShot(m, file) {
+  SC.busy = true; render(true);
+  let text = '';
+  try { text = await shotText(file); } catch (e) { SC.busy = false; render(true); return toast("Couldn't read that picture. Try again, or type it on the + screen."); }
+  SC.busy = false;
+  const r = IponScan.parseShot(text, m.lists.accounts, m.today);
+  if (!r.amount) { render(true); return toast("I couldn't find an amount. Type it on the + screen."); }
+  const isIn = r.dir === 'in';
+  const cats = isIn ? inCats(m) : m.lists.categories;
+  F = { ...newForm(m), amt: String(r.amount), type: isIn ? 'Income' : 'Mine', cat: cats.indexOf(r.category) >= 0 ? r.category : '', acct: r.account || S.lastAccount || m.lists.accounts[0] || 'Cash',
+        who: '', what: r.who ? (isIn ? 'From ' : 'To ') + r.who : '', date: r.date || m.today, shot: true };
+  go('log');
+}
 function needQr() { return window.jsQR ? Promise.resolve() : new Promise((ok, no) => { const el = document.createElement('script'); el.src = 'vendor/jsQR.js'; el.onload = ok; el.onerror = no; document.head.appendChild(el); }); }
 async function scan(role) {
   needQr().catch(() => {});
