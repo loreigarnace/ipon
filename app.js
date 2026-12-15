@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.10.0';
+const VERSION = '1.10.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0);
@@ -617,6 +617,7 @@ function outlook(m) {
     months++;
     billsFor(m, mo).forEach(p => {
       if (p.done || (p.month && mo !== cur && p.month !== mo)) return;
+      if (/company/i.test(p.from)) return; // the company pays this one
       const amt = Math.max(0, p.amount - (p.spent || 0));
       if (mo === endMo && p.from2 >= endDay) { if (p.from2 === endDay) after(p.item, amt); return; } // due on the last day: that day's pay covers it
       if (credit.some(x => x.account === p.from)) return after(p.item + ', on ' + p.from, amt); // goes on the card's next bill
@@ -729,8 +730,8 @@ function dueCard(m) {
     ${l.map(p => `<div class="mrow"><span>${esc(p.item)} <span style="font-size:13px">${esc(payWhen(p, m.today.slice(0, 7)))}</span></span><b class="num">${peso(p.amount)}</b></div>`).join('')}</div>` : '';
 }
 function payForm(m) {
-  const f = PF, opt = [['', 'Any account']].concat(m.lists.accounts.map(a => [a, a]));
-  if (f.from && !m.lists.accounts.includes(f.from)) opt.push([f.from, f.from]);
+  const f = PF, opt = [['', 'Any account']].concat(m.lists.accounts.map(a => [a, a]), [['Company money', 'Company money']]);
+  if (f.from && !opt.some(o => o[0] === f.from)) opt.push([f.from, f.from]);
   return `<h2>${f.isNew ? 'Add a bill' : 'Edit bill'}</h2><div class="card">
     <div class="label" style="margin-top:0">What is it</div><input id="bItem" value="${esc(f.item)}" placeholder="Like Netflix">
     <div class="label">How much</div><input id="bAmt" inputmode="decimal" value="${esc(f.amount || '')}" placeholder="0">
