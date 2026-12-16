@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.13.1';
+const VERSION = '1.13.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -16,7 +16,7 @@ const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b
 const niceDate = ymd => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
 
 const DEFAULT_LISTS = {
-  categories: ['Food & coffee', 'Groceries & stores', 'Rides & delivery', 'Shopping', 'Bills & utilities', 'Health', 'Fun & travel', 'Gifts & occasions', 'Cash & other'],
+  categories: ['Food & coffee', 'Groceries & stores', 'Rides & delivery', 'Shopping', 'Bills & utilities', 'Utang / loan payment', 'Health', 'Fun & travel', 'Gifts & occasions', 'Cash & other'],
   types: ['Mine', 'Family', 'Fronted', 'One-off', 'Payback', 'Income', 'Transfer'],
   people: ['Papa', 'Mom', 'Others'],
   accounts: ['Cash', 'GCash', 'Maya']
@@ -24,7 +24,7 @@ const DEFAULT_LISTS = {
 const IN_TYPES = ['Income', 'Payback'];
 const WHO_TYPES = ['Fronted', 'Payback', 'Family'];
 const ICON = { 'Food & coffee': '☕', 'Groceries & stores': '🛒', 'Rides & delivery': '🛵', Shopping: '🛍', Dogs: '🐶', 'Gifts & occasions': '🎁',
-  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '🔁', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾' };
+  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '🔁', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾', 'Utang / loan payment': '🤝' };
 
 // ---------------- storage ----------------
 const LS = {
@@ -130,7 +130,7 @@ function dayStats(tx, from, to) {
 
 // ---------------- money maths (same rules as the sheet script) ----------------
 // everyday = what the daily limit is for; these categories have their own lines in the plan
-const PLANNED = { Subscriptions: 1, Dogs: 1, 'Gifts & occasions': 1, 'Government & tax': 1, 'Big one-off': 1 };
+const PLANNED = { 'Utang / loan payment': 1, Subscriptions: 1, Dogs: 1, 'Gifts & occasions': 1, 'Government & tax': 1, 'Big one-off': 1 };
 const JOB = 'AI job costs';
 const everyday = r => r.type === 'Mine' && !r.bill && !PLANNED[r.category] && r.category !== JOB;
 const ownSpend = r => (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off') && r.category !== JOB;
@@ -824,7 +824,7 @@ function viewPay(m) {
   <p class="note">Tap the box when you pay one. Tap Edit to change the amount.</p>`;
 }
 // ---- paying a bill: ticking it asks for the details and logs it ----
-const PAYCAT = [[/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
+const PAYCAT = [[/^owed to|utang|\bloan\b/i, 'Utang / loan payment'], [/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
   [/\bsss\b|pag-?ibig|philhealth|tax|\bbir\b/i, 'Government & tax'], [/dog|pooch|jooly|vet\b|groom/i, 'Dogs'], [/ticket|flight|hotel|airbnb/i, 'Fun & travel'], [/matcha|milk|coffee/i, 'Groceries & stores'], [/gift|christmas|raffle|tita|lechon|new year/i, 'Gifts & occasions']];
 function payCat(m, item, sec, from) {
   const has = c => m.lists.categories.find(x => x.toLowerCase() === c.toLowerCase());
