@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.14.3';
+const VERSION = '1.14.4';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -236,6 +236,7 @@ async function call(conn, body) {
   return JSON.parse(t);
 }
 let syncing = false;
+let budSent = null; // the last budget sent, checked against what the sheet sends back
 async function sync() {
   if (syncing || !navigator.onLine) return;
   syncing = true;
@@ -244,7 +245,8 @@ async function sync() {
       const held = {}; // changes the sheet's older script can't take yet stay on the phone and go later
       for (;;) {
         const item = LS.get('queue', []).find(x => !held[x.id]); if (!item) break;
-        const r = await call(S.conn, item.body);
+        let r; try { r = await call(S.conn, item.body); } catch (e) { if (item.kind === 'budget') toast('Budget not saved yet: ' + (e.message || 'no answer from your sheet')); throw e; }
+        if (item.kind === 'budget') budSent = { body: item.body, r };
         if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
         if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { toast('Could not send: ' + (r.error || 'unknown')); }
         let q = LS.get('queue', []).filter(x => x.id !== item.id);
@@ -254,6 +256,11 @@ async function sync() {
       }
       const s = await call(S.conn, { action: 'summary' });
       if (s.ok) { LS.set('cache', s); if ('profile' in s) mergeProfile(s.profile); }
+      if (budSent) { // say plainly whether the sheet kept the budget, trips included
+        const want = (budSent.body.days || []).length, got = s.ok && s.budget ? (s.budget.days || []).length : -1;
+        toast(!budSent.r.ok ? 'Not saved. Your sheet said: ' + (budSent.r.error || 'no reason') : got === want ? 'Saved to your sheet' + (want ? ', with ' + want + ' trip' + (want === 1 ? '' : 's') : '') : 'Not saved. Sent ' + want + ' trips, your sheet has ' + Math.max(0, got));
+        budSent = null;
+      }
     }
     if (S.partnerConn) {
       const m = await model();
@@ -1131,7 +1138,7 @@ function bind(m) {
       if (!a || !b || b < a) return toast('Pick the first and last day');
       if (!(l > 0)) return toast('Type the limit a day');
       BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.push({ name: $('#bdName').value.trim(), from: a, to: b, limit: l });
-      if (!saveBudget(m)) return; toast('Trip saved'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
+      if (!saveBudget(m)) return; toast('Saving the trip…'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
     }
     if (act === 'bdSave') { if (saveBudget(m)) { toast('Saved'); return render(true); } return; }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
