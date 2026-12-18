@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.14.0';
+const VERSION = '1.14.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -875,15 +875,21 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   document.body.appendChild(d); d.showModal(); $('#pyTitle', d).tabIndex = -1; $('#pyTitle', d).focus();
   const vv = window.visualViewport; if (vv) { const fit = () => { if (d.isConnected) d.style.marginBottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'; else { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); } }; vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); } // stay above the keyboard
 }
-// What makes up one person's total: what they owed on the tab's start date, then each entry since (fronted adds, paid back takes off).
+// What one person still owes, item by item. Paybacks clear the oldest charges first, so only what is still unpaid is listed
+// (a charge that is partly paid shows what is left of it).
+function oweLeft(x) {
+  const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
+  const charges = (x.opening > 0 ? [{ date: x.since, what: 'Owed on ' + shortDay(x.since), note: x.note, amount: x.opening, opening: true }] : [])
+    .concat(x.items.slice().reverse().filter(i => i.amount > 0).sort(byDate)); // items come newest first; same-day ones keep the sheet's order
+  let paid = x.items.filter(i => i.amount < 0).reduce((t, i) => t - i.amount, 0);
+  return charges.map(c => { const use = Math.min(paid, c.amount); paid -= use; return { ...c, left: Math.round((c.amount - use) * 100) / 100 }; }).filter(c => c.left > 0.004);
+}
 function oweBreakdown(x, off) {
-  const sum = x.items.reduce((t, i) => t + i.amount, x.opening || 0), row = i => {
-    const sub = [shortDay(i.date), i.note && i.note !== i.what ? i.note : ''].filter(Boolean).join(' · ');
-    return line(`${esc(i.what)}<small class="muted" style="display:block;font-weight:400">${esc(sub)}</small>`, (i.amount < 0 ? '−' : '+') + peso(Math.abs(i.amount)), i.amount < 0 ? 'good' : '');
+  const left = oweLeft(x), sum = left.reduce((t, c) => t + c.left, 0), row = c => {
+    const sub = [c.opening ? '' : shortDay(c.date), c.note && c.note !== c.what ? c.note : '', c.left < c.amount ? peso(c.left) + ' of ' + peso(c.amount) + ' left' : ''].filter(Boolean).join(' · ');
+    return line(`${esc(c.what)}${sub ? `<small class="muted" style="display:block;font-weight:400">${esc(sub)}</small>` : ''}`, peso(c.left));
   };
-  return (x.opening ? line(`Owed on ${esc(shortDay(x.since))}${x.note ? `<small class="muted" style="display:block;font-weight:400">${esc(x.note)}</small>` : ''}`, peso(x.opening)) : !x.items.length && x.note ? `<div class="muted" style="font-size:14px;padding:8px 0">${esc(x.note)}</div>` : '')
-    + x.items.slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).map(row).join('') // oldest first, so it reads down to the total
-    + line('<strong>Still owes you</strong>', peso(x.owes))
+  return left.map(row).join('') + line('<strong>Still owes you</strong>', peso(x.owes))
     + (Math.abs(sum - x.owes) > 1 ? `<div class="muted" style="font-size:13px;padding-top:6px">Some entries are older or typed in the sheet by hand, so they are not listed here.</div>` : '')
     + (off ? `<div class="muted" style="font-size:13px;padding-top:6px">Already taken off what you owe ${esc(x.person)} in To pay.</div>` : '');
 }
