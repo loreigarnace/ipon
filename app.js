@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.14.2';
+const VERSION = '1.14.3';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -721,7 +721,7 @@ function budgetCard(m) {
     ${b.days.length ? b.days.map((x, i) => `<div class="mrow"><span>${esc(x.name || 'Trip')}, ${esc(shortDay(x.from))} to ${esc(shortDay(x.to))}</span><span><b class="num">${peso(x.limit)}</b> a day <button class="muted" data-bdrm="${i}" aria-label="Remove" style="padding:6px 8px">×</button></span></div>`).join('') : '<div class="muted" style="font-size:13px">None. Add one for a trip.</div>'}
     <details class="spent"><summary>Add a trip</summary><input id="bdName" placeholder="Like Manila" style="margin-top:8px">
       <div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label">First day</div><input type="date" id="bdA"></div><div style="flex:1;min-width:0"><div class="label">Last day</div><input type="date" id="bdB"></div></div>
-      <div class="label">Limit a day</div><input id="bdLim" inputmode="decimal" placeholder="Like 4000"><button class="btn ghost" data-act="bdAdd" style="margin-top:10px">Add trip</button></details>
+      <div class="label">Limit a day</div><input id="bdLim" inputmode="decimal" placeholder="Like 4000"><button class="btn ghost" data-act="bdAdd" style="margin-top:10px">Add and save trip</button></details>
     <button class="btn" data-act="bdSave" style="margin-top:14px">Save budget dates</button></div>`;
 }
 function saveBudget(m) { // sends dates, trips and the savings to keep
@@ -1125,13 +1125,13 @@ function bind(m) {
       ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
-    if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); return render(true); }
+    if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); if (saveBudget(m)) toast('Trip removed'); return render(true); }
     if (act === 'bdAdd') {
       const a = $('#bdA').value, b = $('#bdB').value, l = +$('#bdLim').value;
       if (!a || !b || b < a) return toast('Pick the first and last day');
       if (!(l > 0)) return toast('Type the limit a day');
       BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.push({ name: $('#bdName').value.trim(), from: a, to: b, limit: l });
-      ['#bdName', '#bdA', '#bdB', '#bdLim'].forEach(x => { $(x).value = ''; }); toast('Added. Now tap Save budget dates'); return render(true);
+      if (!saveBudget(m)) return; toast('Trip saved'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
     }
     if (act === 'bdSave') { if (saveBudget(m)) { toast('Saved'); return render(true); } return; }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
