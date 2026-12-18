@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.14.4';
+const VERSION = '1.14.5';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -735,6 +735,13 @@ function saveBudget(m) { // sends dates, trips and the savings to keep
   const from = $('#bdFrom').value, to = $('#bdTo').value;
   if (!from || !to || to < from) { toast('Check the start and end dates'); return false; }
   if (daysBetween(from, to) > 93) { toast('Keep it to 3 months or less'); return false; }
+  // a trip typed into "Add a trip" goes in too, whichever save button was tapped (Wei filled it in and tapped Save budget dates)
+  const ta = $('#bdA'), tb = $('#bdB'), tl = $('#bdLim'), tlim = tl ? +String(tl.value).replace(/[₱,\s]/g, '') : 0;
+  if (ta && ta.value && tb && tb.value && tlim > 0) {
+    if (tb.value < ta.value) { toast('Check the trip: the last day is before the first'); return false; }
+    BD = bdNow(m); BD.days.push({ name: $('#bdName').value.trim(), from: ta.value, to: tb.value, limit: tlim });
+    ['#bdName', '#bdA', '#bdB', '#bdLim'].forEach(x => { $(x).value = ''; });
+  }
   const body = { action: 'set_budget', from, to, days: bdNow(m).days, keep: num('#bdKeep'), hold: num('#bdHold'), plus: num('#bdPlus') }; BD = null;
   if (m.local) { S.budget = { from, to, days: body.days, keep: body.keep, hold: body.hold, plus: body.plus }; saveSettings(); } else enqueue('budget', body);
   return true;
@@ -1134,11 +1141,10 @@ function bind(m) {
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
     if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); if (saveBudget(m)) toast('Trip removed'); return render(true); }
     if (act === 'bdAdd') {
-      const a = $('#bdA').value, b = $('#bdB').value, l = +$('#bdLim').value;
+      const a = $('#bdA').value, b = $('#bdB').value, l = +String($('#bdLim').value).replace(/[₱,\s]/g, '');
       if (!a || !b || b < a) return toast('Pick the first and last day');
       if (!(l > 0)) return toast('Type the limit a day');
-      BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.push({ name: $('#bdName').value.trim(), from: a, to: b, limit: l });
-      if (!saveBudget(m)) return; toast('Saving the trip…'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
+      if (!saveBudget(m)) return; // saveBudget adds the typed trip toast('Saving the trip…'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
     }
     if (act === 'bdSave') { if (saveBudget(m)) { toast('Saved'); return render(true); } return; }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
