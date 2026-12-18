@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.13.2';
+const VERSION = '1.14.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -875,6 +875,18 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   document.body.appendChild(d); d.showModal(); $('#pyTitle', d).tabIndex = -1; $('#pyTitle', d).focus();
   const vv = window.visualViewport; if (vv) { const fit = () => { if (d.isConnected) d.style.marginBottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'; else { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); } }; vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); } // stay above the keyboard
 }
+// What makes up one person's total: what they owed on the tab's start date, then each entry since (fronted adds, paid back takes off).
+function oweBreakdown(x, off) {
+  const sum = x.items.reduce((t, i) => t + i.amount, x.opening || 0), row = i => {
+    const sub = [shortDay(i.date), i.note && i.note !== i.what ? i.note : ''].filter(Boolean).join(' · ');
+    return line(`${esc(i.what)}<small class="muted" style="display:block;font-weight:400">${esc(sub)}</small>`, (i.amount < 0 ? '−' : '+') + peso(Math.abs(i.amount)), i.amount < 0 ? 'good' : '');
+  };
+  return (x.opening ? line(`Owed on ${esc(shortDay(x.since))}${x.note ? `<small class="muted" style="display:block;font-weight:400">${esc(x.note)}</small>` : ''}`, peso(x.opening)) : !x.items.length && x.note ? `<div class="muted" style="font-size:14px;padding:8px 0">${esc(x.note)}</div>` : '')
+    + x.items.slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).map(row).join('') // oldest first, so it reads down to the total
+    + line('<strong>Still owes you</strong>', peso(x.owes))
+    + (Math.abs(sum - x.owes) > 1 ? `<div class="muted" style="font-size:13px;padding-top:6px">Some entries are older or typed in the sheet by hand, so they are not listed here.</div>` : '')
+    + (off ? `<div class="muted" style="font-size:13px;padding-top:6px">Already taken off what you owe ${esc(x.person)} in To pay.</div>` : '');
+}
 function viewOwed(m) {
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
   const offOf = x => (m.bills && m.bills.dueSoon || []).some(d => !dueDone(m, d) && netDue(m, d).person === x.person);
@@ -883,7 +895,7 @@ function viewOwed(m) {
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', '🙋'])).join('') : list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
