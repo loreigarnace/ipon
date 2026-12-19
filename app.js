@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.14.5';
+const VERSION = '1.15.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -397,7 +397,7 @@ async function render(keepScroll) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
   if (route === 'intake') document.body.classList.add('welcome');
   if (S.mode === 'local') LOCALSUMS = acctSums(await dbAll('tx'));
-  const fn = { intake: viewIntake, history: viewHistory, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
+  const fn = { intake: viewIntake, history: viewHistory, insights: viewInsights, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
   // keep what someone is typing on the setup screens when a sync redraws them
   const typed = {};
@@ -442,7 +442,7 @@ function spentFold(m) {
   const word = new Date(m.today + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', timeZone: 'UTC' });
   return fold('spent', 'Spent in ' + esc(word), peso0(t.own), (cats.map(c => line(esc(c), peso(t.byCat[c]))).join('') || '<div class="muted">Nothing yet.</div>')
     + (t.fronted > 0 ? line('Paid for others, not in the total', peso(t.fronted)) : '') + (t.job > 0 ? line('AI job costs, not in the total', peso(t.job)) : '')
-    + `<button class="chip small" data-go-in="history">See every entry</button>`, 'Everything, with bills and gifts');
+    + `<button class="chip small" data-go-in="insights">See insights</button> <button class="chip small" data-go-in="history">See every entry</button>`, 'Everything, with bills and gifts');
 }
 function viewToday(m) {
   const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
@@ -461,7 +461,7 @@ function viewToday(m) {
   <div class="card list">${m.local && m.saved.length >= 5 && (backupDays() < 0 || backupDays() >= 7) ? `<button class="linkrow" data-go-in="settings" data-to="sheet">${icon(['amber', '💾'])}<span class="grow">Back up your records<small>${backupDays() < 0 ? 'No backup yet. Takes 10 seconds' : 'Last one was ' + backupDays() + ' days ago'}</small></span></button>` : ''}${nextBill(m)}${b.any ? `<button class="linkrow" data-go-in="plan">${icon(['green', '👛'])}<span class="grow">My money</span><b class="num">${peso0(b.total)}</b></button>` : accountsFold(m)}</div>
   <h2>Today's entries</h2>
   <div class="card list">${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
-    <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button></div>
+    <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button><button class="linkrow" data-go-in="insights"><span class="grow">Insights<small>Where your money goes, and your spending habits</small></span></button></div>
   ${outside ? `<p class="note">${peso(outside)} of this is family, bills, gifts and the like, so it isn't taken from your daily amount.</p>` : ''}
   ${p ? `<div class="card row"><img src="${art(p.mood || 'happy').img}" alt="" style="width:44px;height:44px;border-radius:14px;background:var(--stage)">
     <div style="flex:1"><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>` : ''}
@@ -541,7 +541,7 @@ async function loadHistory(month) {
     else { const all = await dbAll('tx'); const first = all.reduce((f, r) => r.date.slice(0, 7) < f ? r.date.slice(0, 7) : f, month);
       LS.set('hist', { ...LS.get('hist', {}), [month]: { rows: all.filter(r => r.date.slice(0, 7) === month).sort((a, b) => b.date.localeCompare(a.date) || b.made - a.made), first, at: Date.now() } }); }
   } catch (e) { toast('Could not load that month. Check your signal.'); }
-  delete HLOAD[month]; if (route === 'history') render(true);
+  delete HLOAD[month]; if (route === 'history' || route === 'insights') render(true);
 }
 function viewHistory(m) {
   HM = HM || m.today.slice(0, 7);
@@ -558,12 +558,107 @@ function viewHistory(m) {
     return `<div class="row" style="margin:16px 4px 6px"><b>${esc(niceDate(d))}</b><span class="muted num">${spent ? peso(spent) + ' yours' : ''}</span></div>
       <div class="card" style="padding:4px 14px">${days[d].map(rowHtml).join('')}</div>`;
   }).join('');
-  return `<div class="row"><h1>History</h1><button class="chip" data-go-in="today">Back</button></div>${nav}
+  return `<div class="row"><h1>History</h1><span><button class="chip" data-go-in="insights">Insights</button> <button class="chip" data-go-in="today">Back</button></span></div>${nav}
     <div class="card row"><div><div class="muted">Your spending</div><div style="font-size:24px;font-weight:700" class="num">${peso(mine)}</div></div>
     <div style="text-align:right"><div class="muted">Money in</div><div style="font-size:24px;font-weight:700;color:var(--good)" class="num">${peso(inn)}</div></div></div>
     <div class="muted" style="font-size:13px;margin:0 4px">${h.rows.length} entries</div>
     ${list || '<div class="card muted">Nothing logged this month.</div>'}`;
 }
+// Insights: where the money goes, and what your own entries say through a few behavioral-economics lenses. All worked out on this phone
+const SLOT = { 'Food & coffee': 1, 'Gifts & occasions': 2, 'Rides & delivery': 3, Shopping: 4, 'Groceries & stores': 5, 'Gym & fitness': 6, 'Bills & utilities': 7 };
+function catSlots(cats) { // a category keeps its colour from month to month; the rest take free slots, then grey
+  const used = {}, out = {}; cats.forEach(c => { if (SLOT[c]) { out[c] = SLOT[c]; used[SLOT[c]] = 1; } });
+  cats.forEach(c => { if (out[c]) return; for (let s = 1; s <= 7; s++) if (!used[s]) { out[c] = s; used[s] = 1; return; } out[c] = 0; });
+  return out;
+}
+const sv = s => s ? `var(--s${s})` : 'var(--soft)';
+function donut(parts, total) {
+  const R = 70, C = 2 * Math.PI * R, gap = parts.length > 1 ? 2 : 0; let at = 0;
+  const segs = parts.map(p => { const len = p.v / total * C, d = Math.max(0.01, len - gap);
+    const s = `<circle cx="90" cy="90" r="${R}" fill="none" stroke="${sv(p.s)}" stroke-width="26" stroke-dasharray="${d} ${C - d}" stroke-dashoffset="${-at}" data-tip="${esc(p.c)}: ${peso0(p.v)}, ${Math.round(p.v / total * 100)}%"><title>${esc(p.c)} ${peso0(p.v)}</title></circle>`;
+    at += len; return s; }).join('');
+  return `<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="Spending by category"><g transform="rotate(-90 90 90)">${segs}</g>
+    <text x="90" y="84" text-anchor="middle" class="dn-l">Spent</text><text x="90" y="106" text-anchor="middle" class="dn-v">${peso0(total)}</text></svg>`;
+}
+function dayBars(days, lim) { // everyday spending each day, with the daily amount as a step line
+  const n = days.length, W = 340, H = 130, top = Math.max(1, ...days.map(d => Math.max(d.v, lim(d.d)))) * 1.08, bw = W / n;
+  const y = v => H - v / top * H;
+  const bars = days.map((d, i) => { const h = Math.max(d.v ? 2 : 0, H - y(d.v)), over = d.v > lim(d.d);
+    return `<g data-tip="${esc(niceDate(d.d))}: ${peso0(d.v)} of ${peso0(lim(d.d))}"><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>
+      <rect x="${i * bw + 1}" y="${H - h}" width="${Math.max(1, bw - 2)}" height="${h}" rx="${Math.min(4, (bw - 2) / 2)}" fill="${over ? 'var(--warn)' : 'var(--s1)'}"/></g>`; }).join('');
+  let path = ''; days.forEach((d, i) => { const yy = y(lim(d.d)).toFixed(1); path += (i ? `L${i * bw},${yy}` : `M0,${yy}`) + `L${(i + 1) * bw},${yy}`; });
+  return `<svg viewBox="0 0 ${W} ${H + 16}" class="bars" role="img" aria-label="Spending each day">${bars}<path d="${path}" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="4 3" opacity=".55"/>
+    <text x="0" y="${H + 14}" class="ax">${+days[0].d.slice(8)}</text><text x="${W}" y="${H + 14}" text-anchor="end" class="ax">${+days[n - 1].d.slice(8)}</text></svg>`;
+}
+function cmp(a, av, b, bv, fmt) { // two thin bars to compare
+  const mx = Math.max(av, bv, 1), f = fmt || peso0;
+  const one = (l, v, s) => `<div class="cmp"><span>${l}</span><div class="cbar"><i style="width:${Math.max(2, v / mx * 100)}%;background:${sv(s)}"></i></div><b class="num">${f(v)}</b></div>`;
+  return one(a, av, 1) + one(b, bv, 2);
+}
+const lens = (title, what, fact, vis) => `<div class="card lens"><div class="lt">${title}</div><div class="muted lw">${what}</div>${vis || ''}<p class="lf">${fact}</p></div>`;
+function viewInsights(m) {
+  HM = HM || m.today.slice(0, 7);
+  const h = LS.get('hist', {})[HM];
+  if (!h || Date.now() - h.at > 60000) loadHistory(HM);
+  const head = `<div class="row"><h1>Insights</h1><button class="chip" data-go-in="today">Back</button></div>
+    <div class="row" style="margin:4px 0 12px"><button class="chip" data-hm="-1" ${h && h.first >= HM ? 'disabled style="opacity:.35"' : ''}>‹</button>
+    <b style="font-size:18px">${esc(monthName(HM))}</b><button class="chip" data-hm="1" ${HM >= m.today.slice(0, 7) ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
+  if (!h) return head + '<div class="card muted">Loading from your sheet…</div>';
+  const rows = h.rows.map(r => ({ ...r, out: +r.out || 0, in: +r.in || 0 }));
+  const own = rows.filter(r => ownSpend(r) && r.out > 0), ev = rows.filter(r => everyday(r) && r.out > 0);
+  const total = own.reduce((t, r) => t + r.out, 0);
+  if (!total) return head + '<div class="card muted">Nothing spent this month yet.</div>';
+  // where it goes
+  const by = {}; own.forEach(r => { const c = r.type === 'Family' ? 'Family' : r.category || 'Other'; by[c] = (by[c] || 0) + r.out; });
+  const order = Object.keys(by).sort((a, b) => by[b] - by[a]), top = order.slice(0, 7), rest = order.slice(7).reduce((t, c) => t + by[c], 0);
+  const slots = catSlots(top), parts = top.map(c => ({ c, v: by[c], s: slots[c] })).concat(rest ? [{ c: 'Everything else', v: rest, s: 0 }] : []);
+  const legend = parts.map((p, i) => { const list = p.s || p.c !== 'Everything else' ? own.filter(r => (r.type === 'Family' ? 'Family' : r.category || 'Other') === p.c) : own.filter(r => order.slice(7).includes(r.type === 'Family' ? 'Family' : r.category || 'Other'));
+    const big = list.slice().sort((a, b) => b.out - a.out).slice(0, 4).map(r => line(esc(r.note || r.what || r.description || r.category) + ` <small class="muted">${+r.date.slice(8)}</small>`, peso(r.out))).join('');
+    return `<details class="lg"><summary><i class="dot" style="background:${sv(p.s)}"></i><span class="grow">${esc(p.c)}</span><span class="muted num">${Math.round(p.v / total * 100)}%</span><b class="num">${peso0(p.v)}</b></summary><div class="inner">${big}</div></details>`; }).join('');
+  // day by day
+  const last = HM === m.today.slice(0, 7) ? m.today : addDays(addMonth(HM, 1) + '-01', -1), days = [];
+  for (let d = HM + '-01'; d <= last; d = addDays(d, 1)) days.push({ d, v: ev.filter(r => r.date === d).reduce((t, r) => t + r.out, 0) });
+  const lim = d => m.limitOn ? m.limitOn(d) : 0, overN = days.filter(x => x.d < m.today && x.v > lim(x.d)).length;
+  const avg = a => a.length ? a.reduce((t, x) => t + x, 0) / a.length : 0, evTotal = ev.reduce((t, r) => t + r.out, 0);
+  const cards = [];
+  // pain of paying: pay-later vs paying now
+  const later = ev.filter(r => /atome|credit|billease|spaylater/i.test(r.account)), now = ev.filter(r => !/atome|credit|billease|spaylater/i.test(r.account));
+  if (later.length >= 3 && now.length >= 3) { const a = avg(later.map(r => r.out)), b = avg(now.map(r => r.out));
+    cards.push(lens('Pain of paying', 'Paying feels like a small loss. When the money leaves later, the sting is softer, so buys tend to get bigger.',
+      `Your average everyday buy on pay-later was <b>${peso0(a)}</b>, against <b>${peso0(b)}</b> when the money left right away${a > b * 1.15 ? `, about ${Math.round((a / b - 1) * 100)}% bigger` : a < b * 0.87 ? ', so pay-later buys were actually smaller' : ', about the same'}.`,
+      cmp('Pay later', a, 'Paid now', b))); }
+  // peanuts effect: small buys
+  const small = ev.filter(r => r.out < 300), sTot = small.reduce((t, r) => t + r.out, 0);
+  if (small.length >= 5) cards.push(lens('The peanuts effect', 'Small amounts feel too small to count, so they slip past the attention big ones get.',
+    `<b>${small.length}</b> buys under ₱300 came to <b>${peso0(sTot)}</b>, ${Math.round(sTot / Math.max(1, evTotal) * 100)}% of your everyday spending.`,
+    cmp('Under ₱300', sTot, 'Everything else', evTotal - sTot)));
+  // what-the-hell effect: the day after going over
+  const past = days.filter(x => x.d < m.today), afterOver = [], afterUnder = [];
+  past.forEach((x, i) => { const nx = days[i + 1]; if (!nx || nx.d >= m.today) return; (x.v > lim(x.d) ? afterOver : afterUnder).push(nx.v); });
+  if (afterOver.length >= 2 && afterUnder.length >= 2) { const a = avg(afterOver), b = avg(afterUnder);
+    cards.push(lens('The what-the-hell effect', 'Once a limit is broken, it is easy to feel the day is lost already, and the next one loosens too.',
+      `The day after going over your daily amount, you spent <b>${peso0(a)}</b> on average. After a day under it: <b>${peso0(b)}</b>. ${a > b * 1.15 ? 'Going over tended to carry into the next day.' : a < b * 0.87 ? 'You tended to pull back after going over.' : 'Going over didn\'t change the next day much.'}`,
+      cmp('After over', a, 'After under', b))); }
+  // house money: right after money comes in
+  const inc = rows.filter(r => r.type === 'Income' && r.in >= 1000).map(r => r.date), near = d => inc.some(x => d >= x && d <= addDays(x, 2));
+  const pIn = past.filter(x => near(x.d)).map(x => x.v), pOut = past.filter(x => !near(x.d)).map(x => x.v);
+  if (pIn.length >= 2 && pOut.length >= 3) { const a = avg(pIn), b = avg(pOut);
+    cards.push(lens('The house-money effect', 'Fresh money feels like extra, so it gets spent more freely than money that has been sitting.',
+      `In the 3 days after money came in you spent <b>${peso0(a)}</b> a day. Other days: <b>${peso0(b)}</b>.`, cmp('After money in', a, 'Other days', b))); }
+  // weekends
+  const we = past.filter(x => [0, 6].includes(new Date(x.d + 'T12:00:00Z').getUTCDay())).map(x => x.v), wd = past.filter(x => ![0, 6].includes(new Date(x.d + 'T12:00:00Z').getUTCDay())).map(x => x.v);
+  if (we.length >= 2 && wd.length >= 4) { const a = avg(we), b = avg(wd);
+    cards.push(lens('Mental accounting', 'We sort money into labels in our heads, like weekend money, and each label gets its own rules.',
+      `Weekends averaged <b>${peso0(a)}</b> a day, weekdays <b>${peso0(b)}</b>.`, cmp('Weekend day', a, 'Weekday', b))); }
+  // spending on others
+  const fam = rows.filter(r => r.type === 'Family' && r.out > 0).reduce((t, r) => t + r.out, 0), fr = rows.filter(r => r.type === 'Fronted' && r.out > 0).reduce((t, r) => t + r.out, 0);
+  if (fam + fr > 0) cards.push(lens('Warm glow', 'Spending on other people feels good in its own way, so it is easy to give it its own pocket.',
+    `<b>${peso0(fam + fr)}</b> went to other people: ${peso0(fam)} for family${fr ? `, ${peso0(fr)} paid for others to pay back` : ''}.`));
+  return head + `<div class="card">${donut(parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
+    <h2>Day by day</h2><div class="card">${dayBars(days, lim)}<div class="muted vtip" aria-live="polite">${overN ? `Orange days went over your daily amount (${overN} so far). The dashed line is your daily amount.` : 'The dashed line is your daily amount.'}</div><div class="muted" style="font-size:13px">Everyday spending only. Bills, gifts and family aren't in these bars.</div></div>
+    ${cards.length ? '<h2>What your habits show</h2>' + cards.join('') : '<div class="card muted">Log a few more days and patterns will show here.</div>'}`;
+}
+document.addEventListener('click', e => { const g = e.target.closest('[data-tip]'); if (!g) return; const tip = g.closest('.card') && g.closest('.card').querySelector('.vtip'); if (tip) tip.textContent = g.dataset.tip; });
 const SHOT_READY = true; // on once the on-phone text reader is in vendor/tesseract
 let SC = { kind: SHOT_READY ? 'shot' : 'receipt', text: '', res: null };
 function viewScan(m) {
@@ -1104,7 +1199,7 @@ function bind(m) {
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
     if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
-    if (t.dataset.goIn) { if (t.dataset.goIn === 'history') HM = null; GOTO = t.dataset.to || ''; return go(t.dataset.goIn); }
+    if (t.dataset.goIn) { if (t.dataset.goIn === 'history' || t.dataset.goIn === 'insights') HM = null; GOTO = t.dataset.to || ''; return go(t.dataset.goIn); }
     if (t.dataset.hm) { HM = addMonth(HM, +t.dataset.hm); return render(); }
     if (t.dataset.sdel) { scanKeep(); SC.res.splice(+t.dataset.sdel, 1); return render(true); }
     const act = t.dataset.act;
@@ -1368,5 +1463,5 @@ if ('serviceWorker' in navigator) {
 }
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
 if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
-route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
+route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
 render(); sync(); lookForRecords(); touchSafe();

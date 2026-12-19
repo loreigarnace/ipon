@@ -199,3 +199,27 @@ summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); 
 @media (prefers-color-scheme: dark) { .btn.good, .check.on { background: #1c9d5c; border-color: #1c9d5c; } }
 
 .elink { font-size: 13px; color: var(--soft); text-decoration: underline; text-underline-offset: 2px; margin-top: 2px; }
+
+/* insights */
+:root { --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; }
+@media (prefers-color-scheme: dark) { :root { --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; } }
+.donut { display: block; width: 190px; margin: 4px auto 2px; }
+.donut circle { cursor: pointer; transition: opacity .2s; }
+.donut .dn-l { font-size: 12px; fill: var(--soft); } .donut .dn-v { font-size: 21px; font-weight: 750; fill: var(--ink); }
+.vtip { text-align: center; font-size: 14px; min-height: 20px; margin: 6px 0 4px; }
+.legend { margin-top: 6px; }
+.lg { border-top: 1px solid var(--line); }
+.lg > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 11px 0; cursor: pointer; }
+.lg > summary::-webkit-details-marker { display: none; }
+.lg .grow { flex: 1; } .lg b.num { min-width: 78px; text-align: right; }
+.lg .dot { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+.lg .muted.num { font-size: 14px; min-width: 38px; text-align: right; }
+.lg > .inner { padding: 0 0 10px 22px; } .lg > .inner > .mrow:first-child { border-top: 0; margin-top: 0; }
+.bars { display: block; width: 100%; height: auto; } .bars g { cursor: pointer; }
+.bars .ax { font-size: 11px; fill: var(--soft); }
+.lens .lt { font-weight: 700; font-size: 17px; }
+.lens .lw { font-size: 14px; margin: 3px 0 10px; }
+.lens .lf { margin: 10px 0 0; font-size: 15px; }
+.cmp { display: grid; grid-template-columns: 104px 1fr auto; align-items: center; gap: 10px; margin: 6px 0; font-size: 14px; }
+.cmp span { color: var(--soft); }
+.cbar { height: 10px; background: var(--line); border-radius: 6px; overflow: hidden; } .cbar > i { display: block; height: 100%; border-radius: 6px; }
