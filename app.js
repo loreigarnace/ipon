@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.16.1';
+const VERSION = '1.17.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -300,15 +300,15 @@ const SFX = new Audio('sfx/levelup.mp3'); SFX.preload = 'auto';
 function ding() { try { SFX.currentTime = 0; SFX.volume = 0.7; SFX.play().catch(() => {}); } catch (e) {} }
 function xp() { return LS.get('xp', 0); }
 function gainXp(n) { LS.set('xp', xp() + (n || 1)); pendingLevel = true; }
-function levelUp() {
+function levelUp(n) {
   const st = $('#stage'); if (!st) return;
   const fx = document.createElement('div'); fx.className = 'lvfx';
   let h = '<i class="ring"></i>';
   for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2 + Math.random() * .3, d = 90 + Math.random() * 70;
     h += `<b style="--x:${Math.cos(a) * d}px;--y:${Math.sin(a) * d * .8}px;--d:${(Math.random() * .15).toFixed(2)}s;--s:${(.6 + Math.random() * .7).toFixed(2)}">✦</b>`; }
-  fx.innerHTML = h + `<span class="lvpill">Level ${xp()}!</span>`;
+  fx.innerHTML = h + `<span class="lvpill">Level ${n || xp()}!</span>`;
   st.appendChild(fx); st.classList.add('pop');
-  const lv = $('.lv', st); if (lv) lv.textContent = 'Lv ' + xp();
+  const lv = $('.lv', st); if (lv) lv.textContent = 'Lv ' + (n || xp());
   setTimeout(() => { fx.remove(); st.classList.remove('pop'); }, 1600);
 }
 function stageHtml(m) {
@@ -397,7 +397,7 @@ async function render(keepScroll) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.go === route));
   if (route === 'intake') document.body.classList.add('welcome');
   if (S.mode === 'local') LOCALSUMS = acctSums(await dbAll('tx'));
-  const fn = { intake: viewIntake, history: viewHistory, insights: viewInsights, scan: viewScan, today: viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
+  const fn = { intake: viewIntake, history: viewHistory, insights: viewInsights, scan: viewScan, today: NEW() ? viewHome : viewToday, log: viewLog, plan: viewPlan, owed: viewOwed, settings: viewSettings }[route] || viewToday;
   if (route === 'log' && keepScroll === true) return; // don't wipe a half-typed entry on background sync
   // keep what someone is typing on the setup screens when a sync redraws them
   const typed = {};
@@ -412,7 +412,8 @@ async function render(keepScroll) {
   if (keepScroll) window.scrollTo(0, y);
   if (GOTO) { const el = document.getElementById(GOTO); GOTO = ''; if (el) el.scrollIntoView({ block: 'start' }); }
   if (route === 'today' && pendingClip && m.mood !== 'sad') { const c = pendingClip; pendingClip = null; setTimeout(() => playClip(c), 300); }
-  if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
+  if (route === 'today' && NEW()) { pendingLevel = false; const lv = progress(m).level, was = LS.get('lvShown', 0); if (lv !== was) { LS.set('lvShown', lv); if (was && lv > was) setTimeout(() => levelUp(lv), 250); } }
+  else if (route === 'today' && pendingLevel) { pendingLevel = false; setTimeout(levelUp, 250); }
 }
 
 function moneyOf(m) { // what is in the accounts, and what is owed on cards
@@ -449,6 +450,118 @@ function spentFold(m) {
   return fold('spent', 'Spent in ' + esc(word), peso0(t.own), (cats.length ? spentPie(cats, t) : '<div class="muted">Nothing yet.</div>')
     + (t.fronted > 0 ? line('Paid for others, not in the total', peso(t.fronted)) : '') + (t.job > 0 ? line('AI job costs, not in the total', peso(t.job)) : '')
     + `<button class="chip small" data-go-in="insights">See insights</button> <button class="chip small" data-go-in="history">See every entry</button>`, 'Everything, with bills and gifts');
+}
+// ---------------- New look: Home, levels, streaks and badges (Me > Look). The classic Today stays as it was ----------------
+const NEW = () => S.look === 'new';
+function progress(m) { // XP, level and streaks worked out from the entries themselves, so they never drift
+  const lim = m.limitOn, q = {}; (m.quiet || []).forEach(d => { q[d] = 1; });
+  const good = d => (m.days[d] && (m.days[d].n > 0 || q[d]) && m.days[d].mine <= lim(d));
+  const keys = Object.keys(m.days).sort().filter(d => d < m.today || good(d));
+  let best = 0, run = 0, prev = '', goodN = 0;
+  keys.forEach(d => { if (good(d)) { goodN++; run = prev && addDays(prev, 1) === d ? run + 1 : 1; best = Math.max(best, run); prev = d; } else { run = 0; prev = ''; } });
+  const bills = (m.payables || []).reduce((t, p) => t + (p.paid || []).length, 0);
+  const bonus = [[3, 10], [7, 25], [14, 50], [30, 100]].reduce((t, x) => t + (best >= x[0] ? x[1] : 0), 0);
+  const total = xp() + goodN * 5 + bills * 3 + bonus;
+  let level = 1, need = 50, left = total; while (left >= need) { left -= need; level++; need = 50 * level; }
+  return { total, level, into: left, need, streak: m.streak || 0, best, bills, logs: xp() };
+}
+const BADGES = [
+  { id: 's3', l: '3 days', c: ['#ffb36b', '#e8721c', '#a8480a'], m: 'bronze', ic: 'flame', n: '3', ok: p => p.best >= 3, to: p => (3 - p.best) + ' to go' },
+  { id: 's7', l: '7 days', c: ['#ff8a7a', '#e5483a', '#9e2219'], m: 'silver', ic: 'flame', n: '7', ok: p => p.best >= 7, to: p => (7 - p.best) + ' to go' },
+  { id: 'bills', l: 'Bills paid', c: ['#5fd796', '#14a358', '#0a6a37'], m: 'gold', ic: 'receipt', ok: p => p.bills >= 5, to: p => (5 - p.bills) + ' to go' },
+  { id: 'logs', l: '100 logs', c: ['#8cc2ff', '#3f8ee0', '#1d5aa3'], m: 'gold', ic: 'pencil', ok: p => p.logs >= 100, to: p => (100 - p.logs) + ' to go' },
+  { id: 's14', l: '14 days', c: ['#ffd36b', '#f2a600', '#a86f00'], m: 'gold', ic: 'flame', n: '14', ok: p => p.best >= 14, to: p => (14 - p.best) + ' to go' },
+  { id: 's30', l: '30 days', c: ['#c9a7ff', '#8a5cf0', '#5130a8'], m: 'gold', ic: 'crown', ok: p => p.best >= 30, to: p => (30 - p.best) + ' to go' },
+  { id: 'saver', l: 'Saver', c: ['#ffb3cf', '#e0679b', '#a8366a'], m: 'silver', ic: 'pig', ok: p => p.saved >= 10000, to: p => 'Add ' + peso0(10000 - p.saved) },
+  { id: 'settled', l: 'All settled', c: ['#7fe0d0', '#18a89a', '#0b6b62'], m: 'silver', ic: 'heart', ok: p => p.owed <= 0.5, to: p => peso0(p.owed) + ' left' }];
+const METAL = { bronze: ['#f7d2a8', '#c98547', '#fbe3c6', '#8f5426'], silver: ['#ffffff', '#b9bec7', '#f4f6f9', '#7d838d'], gold: ['#fff1b8', '#e0a823', '#fff6d6', '#a86f0c'] };
+const MICON = {
+  flame: '<path d="M0,-21 C9,-11 15,-4 15,5 C15,14 8,20 0,20 C-8,20 -15,14 -15,5 C-15,-3 -10,-8 -6,-14 C-5,-8 -2,-5 1,-4 C2,-11 1,-16 0,-21 Z"/>',
+  receipt: '<path d="M-12,-18 H12 V16 L8,13 L4,16 L0,13 L-4,16 L-8,13 L-12,16 Z"/><path d="M-6,0 L-1,5 L7,-5" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" class="cut"/>',
+  pencil: '<g transform="rotate(45)"><rect x="-5.5" y="-20" width="11" height="28" rx="2"/><path d="M-5.5,8 L5.5,8 L0,19 Z"/><rect x="-5.5" y="-24" width="11" height="5" rx="2" class="cut2"/></g>',
+  crown: '<path d="M-17,10 L-19,-10 L-9,-2 L0,-17 L9,-2 L19,-10 L17,10 Z"/><rect x="-17" y="12" width="34" height="6" rx="2"/><circle cx="0" cy="-19" r="3"/><circle cx="-19" cy="-12" r="2.5"/><circle cx="19" cy="-12" r="2.5"/>',
+  pig: '<ellipse cx="0" cy="3" rx="17" ry="13"/><path d="M-9,-8 L-13,-17 L-3,-11 Z"/><rect x="-11" y="12" width="5" height="7" rx="2"/><rect x="5" y="12" width="5" height="7" rx="2"/><ellipse cx="17" cy="3" rx="4.5" ry="5"/><rect x="-5" y="-9" width="10" height="2.6" rx="1.3" class="cut2"/><circle cx="7" cy="-2" r="1.8" class="cut2"/>',
+  heart: '<path d="M0,17 C-14,7 -19,-1 -19,-8 C-19,-15 -13,-19 -8,-19 C-4,-19 -1,-16 0,-13 C1,-16 4,-19 8,-19 C13,-19 19,-15 19,-8 C19,-1 14,7 0,17 Z"/>' };
+function medal(b, k, lockP) {
+  const M = METAL[b.m], lock = lockP != null; let rim = '';
+  for (let i = 0; i < 32; i++) { const a = i / 32 * Math.PI * 2, r = i % 2 ? 44.5 : 47.5; rim += (i ? 'L' : 'M') + (Math.cos(a) * r).toFixed(2) + ',' + (Math.sin(a) * r).toFixed(2); }
+  const p = Math.max(0.02, Math.min(0.98, lockP || 0)), a = p * Math.PI * 2 - Math.PI / 2;
+  const arc = lock ? `<circle r="50" fill="none" stroke="var(--line)" stroke-width="4"/><path d="M0,-50 A50,50 0 ${p > .5 ? 1 : 0} 1 ${(Math.cos(a) * 50).toFixed(2)},${(Math.sin(a) * 50).toFixed(2)}" fill="none" stroke="${b.c[1]}" stroke-width="4" stroke-linecap="round"/>` : '';
+  return `<svg viewBox="-58 -58 116 134" role="img" aria-label="${b.l}${lock ? ', not earned yet' : ''}"><defs>
+  <linearGradient id="mt${k}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${M[0]}"/><stop offset=".38" stop-color="${M[1]}"/><stop offset=".62" stop-color="${M[2]}"/><stop offset="1" stop-color="${M[3]}"/></linearGradient>
+  <radialGradient id="cn${k}" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="${b.c[0]}"/><stop offset=".55" stop-color="${b.c[1]}"/><stop offset="1" stop-color="${b.c[2]}"/></radialGradient>
+  <linearGradient id="rb${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${b.c[1]}"/><stop offset="1" stop-color="${b.c[2]}"/></linearGradient>
+  <filter id="em${k}" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.6" stdDeviation=".6" flood-color="${b.c[2]}" flood-opacity=".9"/></filter>
+  <filter id="gs${k}"><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncR type="linear" slope=".55" intercept=".42"/><feFuncG type="linear" slope=".55" intercept=".4"/><feFuncB type="linear" slope=".55" intercept=".37"/></feComponentTransfer></filter>
+  <filter id="sh${k}" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="3" stdDeviation="2.5" flood-color="#503214" flood-opacity=".22"/></filter></defs>
+  ${arc}<g ${lock ? `filter="url(#gs${k})"` : ''}><g filter="url(#sh${k})">
+  <path d="M-22,22 L-34,70 L-24,62 L-16,72 L-6,30 Z" fill="url(#rb${k})"/><path d="M22,22 L34,70 L24,62 L16,72 L6,30 Z" fill="url(#rb${k})"/>
+  <path d="M-22,22 L-26,38 L-10,32 Z M22,22 L26,38 L10,32 Z" fill="#000" opacity=".15"/><path d="${rim}Z" fill="url(#mt${k})"/></g>
+  <circle r="40" fill="none" stroke="${M[3]}" stroke-width="1" opacity=".6"/><circle r="37" fill="url(#cn${k})"/>
+  <circle r="37" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="1.4"/><circle r="31" fill="none" stroke="${b.c[2]}" stroke-opacity=".35" stroke-width="1" stroke-dasharray="1.5 2.5"/>
+  <g fill="#fff" stroke="${b.c[2]}" filter="url(#em${k})" transform="scale(1.05)">${MICON[b.ic].replace(/class="cut"/g, `stroke="${b.c[1]}"`).replace(/class="cut2"/g, `fill="${b.c[1]}"`)}</g>
+  ${b.n ? `<text y="12" text-anchor="middle" font-size="${b.n.length > 1 ? 13 : 15}" font-weight="800" fill="${b.c[2]}">${b.n}</text>` : ''}
+  <path d="M-27,-18 A33,33 0 0 1 14,-31 A40,40 0 0 0 -27,-18 Z" fill="#fff" opacity=".35"/></g>
+  ${lock ? `<g transform="translate(26,26)"><circle r="11" fill="#fff"/><circle r="9" fill="#2a241d"/><rect x="-4.5" y="-1.5" width="9" height="7" rx="1.5" fill="#fff"/><path d="M-2.8,-1.5 V-4 A2.8,2.8 0 0 1 2.8,-4 V-1.5" fill="none" stroke="#fff" stroke-width="1.6"/></g>` : ''}</svg>`;
+}
+function badgesCard(m, p) {
+  const keep = (m.budget && m.budget.keep) || 0, k0 = LS.get('keep0', null); if (k0 === null && keep) LS.set('keep0', keep);
+  p = { ...p, saved: Math.max(0, keep - (k0 === null ? keep : k0)), owed: (m.fronted && m.fronted.owesYou || []).reduce((t, x) => t + Math.max(0, x.owes || 0), 0) };
+  const got = LS.get('badges', {}); let fresh = false;
+  BADGES.forEach(b => { if (b.ok(p) && !got[b.id]) { got[b.id] = m.today; fresh = true; } }); if (fresh) LS.set('badges', got);
+  const prog = { s3: p.best / 3, s7: p.best / 7, s14: p.best / 14, s30: p.best / 30, bills: p.bills / 5, logs: p.logs / 100, saver: p.saved / 10000, settled: 0.5 };
+  const list = BADGES.slice().sort((a, b) => !got[a.id] - !got[b.id]);
+  return `<div class="card"><div class="row" style="margin-bottom:12px"><b style="font-size:17px">Badges</b><span class="muted" style="font-size:13px">${Object.keys(got).length} of ${BADGES.length}</span></div>
+    <div class="badges">${list.map((b, i) => `<div class="bdg ${got[b.id] ? '' : 'lk'}">${medal(b, 'b' + i, got[b.id] ? null : prog[b.id])}<div class="bl">${b.l}</div><div class="bs">${got[b.id] ? esc(shortDay(got[b.id])) : esc(b.to(p))}</div></div>`).join('')}</div></div>`;
+}
+function ringsRow(m) {
+  const t = m.totals || {}, by = t.byCat || {}, cats = Object.keys(by).filter(c => by[c] > 0.004).sort((a, b) => by[b] - by[a]);
+  if (!cats.length) return '';
+  const tot = cats.reduce((s, c) => s + by[c], 0), slots = catSlots(cats.slice(0, 7)), C = 2 * Math.PI * 24;
+  return `<div class="rings" data-go-in="insights">${cats.map(c => { const f = Math.max(0.04, by[c] / tot) * C;
+    return `<button class="ring" data-go-in="insights"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="var(--card)" stroke="var(--line)" stroke-width="4"/><circle cx="28" cy="28" r="24" fill="none" stroke="${sv(slots[c] || 0)}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${f.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 28 28)"/></svg>
+      <span class="re">${ICON[c] || (c === 'Family' ? '🏠' : '•')}</span><span class="rl">${esc(c.split(/ & | and /)[0])}</span><span class="rv">${kfmt(by[c])}</span></button>`; }).join('')}</div>`;
+}
+function viewHome(m) {
+  const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0, over = spent > lim;
+  const outside = m.todayRows.filter(r => !everyday(r) && (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off' || r.type === 'Fronted')).reduce((t, r) => t + (+r.out || 0), 0);
+  const P = progress(m), o = m.outlook, set = o ? o.lines.reduce((t, l) => t + l[1], 0) : 0, power = o ? o.allowed - set : null;
+  const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => !dueDone(m, x)), dueT = dues.reduce((t, x) => t + (+x.amount || 0), 0);
+  const todayT = m.todayRows.reduce((t, r) => t + (+r.out || 0) * (r.type === 'Transfer' || r.type === 'Payback' || r.type === 'Income' ? 0 : 1), 0);
+  return `<div class="row" style="margin:4px 0 10px"><span class="pill fire">🔥 ${P.streak} day${P.streak === 1 ? '' : 's'} on track</span><span class="pill lvl">⭐ Level ${P.level}</span></div>
+  ${stageHtml(m)}
+  <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
+  <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
+  ${foundCard()}
+  <div class="card hero" style="margin-top:12px">
+    ${power !== null ? `<div class="muted">${power < 0 ? 'Short by' : 'Spending power'}, until ${esc(shortDay(o.end))}</div>
+    <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
+    <div class="muted">${peso(lim)} a day · ${over ? peso(spent - lim) + ' over today' : peso(lim - spent) + ' left today'}</div>`
+    : `<div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div><div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div><div class="muted">${peso(spent)} spent of ${peso(lim)}</div>`}
+    <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div></div>
+  ${ringsRow(m)}
+  ${dues.length ? `<button class="card coming" data-go-in="owed"><i class="ic c-red" aria-hidden="true">🧾</i><span class="grow"><b>Coming up</b><small>${dues.length} bill${dues.length > 1 ? 's' : ''}: ${esc(dues.slice(0, 3).map(x => x.item).join(', '))}</small></span><b class="num">${peso0(dueT)}</b></button>` : ''}
+  ${!m.todayRows.length && m.quiet.indexOf(m.today) < 0 ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
+  <div class="card list"><div class="row tdh"><span>Today</span><span class="num">${todayT ? peso(todayT) + ' out' : ''}</span></div>
+    ${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
+    <button class="linkrow" data-go-in="history"><span class="grow">All past entries</span></button></div>
+  ${outside ? `<p class="note">${peso(outside)} of this is family, bills, gifts and the like, so it isn't taken from your daily amount.</p>` : ''}
+  ${badgesCard(m, P)}
+  ${m.partner ? `<div class="card row"><img src="${art(m.partner.mood || 'happy').img}" alt="" style="width:44px;height:44px;border-radius:14px;background:var(--stage)">
+    <div style="flex:1"><b>${esc(m.partner.name)}</b> <span class="muted">today</span></div><div class="num">${peso(m.partner.spent)} <span class="muted">of ${peso(m.partner.limit)}</span></div></div>` : ''}
+  ${syncLine(m)}`;
+}
+const TAB0 = {}; // the classic tab labels, to switch back
+function applyLook() {
+  document.body.classList.toggle('nl', NEW());
+  const t = document.querySelector('.tab[data-go="today"]'), b = document.querySelector('.tab[data-go="owed"], .tab[data-was="owed"]');
+  if (!t || !b) return;
+  if (!TAB0.t) { TAB0.t = t.innerHTML; TAB0.b = b.innerHTML; }
+  if (NEW()) {
+    t.innerHTML = TAB0.t.replace(/Today\s*$/, 'Home');
+    b.dataset.was = 'owed'; b.dataset.go = 'insights';
+    b.innerHTML = '<svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4v8l6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Insights';
+  } else { t.innerHTML = TAB0.t; if (b.dataset.was) { b.dataset.go = 'owed'; delete b.dataset.was; } b.innerHTML = TAB0.b; }
 }
 function viewToday(m) {
   const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
@@ -1048,6 +1161,7 @@ function viewOwed(m) {
 function viewSettings(m) {
   const sheet = S.mode === 'sheet', b = m.budget;
   return `<h1>Me</h1>
+  <div class="card"><div class="label" style="margin-top:0">Look</div><div class="seg"><button data-look="classic" class="${NEW() ? '' : 'on'}">Classic</button><button data-look="new" class="${NEW() ? 'on' : ''}">New look</button></div><p class="note">New look adds Home with streaks, levels and badges. Your entries stay the same either way.</p></div>
   <h2>My money</h2>
   <div class="card list">
   ${fold('savings', 'Savings', b && b.keep ? peso0(b.keep) : 'Not set', savingsCard(m), b && b.hold ? 'Holding ' + peso0(b.hold) + ' of company money' : '')}
@@ -1224,6 +1338,7 @@ function bind(m) {
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
     if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
     if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
+    if (t.dataset.look) { S.look = t.dataset.look; saveSettings(); applyLook(); toast(NEW() ? 'New look on' : 'Classic look on'); return render(true); }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
     if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
@@ -1491,5 +1606,6 @@ if ('serviceWorker' in navigator) {
 }
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
 if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
+applyLook();
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
 render(); sync(); lookForRecords(); touchSafe();
