@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.15.0';
+const VERSION = '1.16.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -24,7 +24,7 @@ const DEFAULT_LISTS = {
 const IN_TYPES = ['Income', 'Payback'];
 const WHO_TYPES = ['Fronted', 'Payback', 'Family'];
 const ICON = { 'Food & coffee': '☕', 'Groceries & stores': '🛒', 'Rides & delivery': '🛵', Shopping: '🛍', Dogs: '🐶', 'Gifts & occasions': '🎁',
-  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '🔁', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾', 'Utang / loan payment': '🤝' };
+  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '💳', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾', 'Utang / loan payment': '🏦', 'Loan or fronted': '🏦' };
 
 // ---------------- storage ----------------
 const LS = {
@@ -138,7 +138,7 @@ function addTotal(t, r, today) {
   const out = +r.out || 0; if (r.date > today) return;
   if (everyday(r) && r.date >= t.budgetFrom) t.everyday += out;
   if (r.date.slice(0, 7) === today.slice(0, 7)) {
-    if (ownSpend(r)) { const c = r.type === 'Family' ? 'Family' : r.category || 'Other'; t.own += out; t.byCat[c] = (t.byCat[c] || 0) + out; }
+    if (ownSpend(r)) { const c = realCat(r); t.own += out; t.byCat[c] = (t.byCat[c] || 0) + out; }
     else if (r.type === 'Fronted') t.fronted += out;
     else if (r.category === JOB) t.job += out;
   }
@@ -436,11 +436,17 @@ function everydayCard(m) { // the top of Money when no savings are set yet
     <div class="muted">${peso0(t.everyday)} spent of ${peso0(budget)}, until ${esc(shortDay(end))}</div>
     ${m.budget && m.budget.to < m.today ? `<button class="chip small" data-go-in="settings" data-to="dates" style="margin-top:10px">Your last budget ended. Set new dates</button>` : ''}</div>`;
 }
+function spentPie(cats, t) { // the month by category, each with its share, then the pie
+  const top = cats.slice(0, 7), rest = cats.slice(7), slots = catSlots(top), tot = cats.reduce((s, c) => s + t.byCat[c], 0);
+  const parts = top.map(c => ({ c, v: t.byCat[c], s: slots[c] })).concat(rest.length ? [{ c: 'Everything else', v: rest.reduce((s, c) => s + t.byCat[c], 0), s: 0 }] : []);
+  return parts.map(p => `<div class="mrow"><i class="dot" style="background:${sv(p.s)}"></i><span class="grow">${esc(p.c)}</span><span class="muted num pc">${Math.round(p.v / tot * 100)}%</span><b class="num">${peso(p.v)}</b></div>`).join('')
+    + `<div class="spie">${donut(parts, tot, 170)}<div class="muted vtip" aria-live="polite">Tap a slice</div></div>`;
+}
 function spentFold(m) {
   const t = m.totals || {}; if (!t.budgetFrom) return '';
   const cats = Object.keys(t.byCat).filter(c => t.byCat[c] > 0.004).sort((a, b) => t.byCat[b] - t.byCat[a]);
   const word = new Date(m.today + 'T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', timeZone: 'UTC' });
-  return fold('spent', 'Spent in ' + esc(word), peso0(t.own), (cats.map(c => line(esc(c), peso(t.byCat[c]))).join('') || '<div class="muted">Nothing yet.</div>')
+  return fold('spent', 'Spent in ' + esc(word), peso0(t.own), (cats.length ? spentPie(cats, t) : '<div class="muted">Nothing yet.</div>')
     + (t.fronted > 0 ? line('Paid for others, not in the total', peso(t.fronted)) : '') + (t.job > 0 ? line('AI job costs, not in the total', peso(t.job)) : '')
     + `<button class="chip small" data-go-in="insights">See insights</button> <button class="chip small" data-go-in="history">See every entry</button>`, 'Everything, with bills and gifts');
 }
@@ -471,7 +477,7 @@ const remark = r => String(r.note || '').replace(/^Bill: .+?(?: · |$)/, ''); //
 let ROWS = [];
 function rowHtml(r) {
   const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1;
-  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${ICON[r.category] || (inA ? '⬇' : '•')}</div>
+  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${r.type === 'Transfer' ? '🔁' : r.type === 'Fronted' ? '🏦' : ICON[r.category] || (inA ? '⬇' : '•')}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
     <div class="s">${esc([r.account, r.category !== (r.what || r.description) ? r.category : '', r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div>
     ${remark(r) && remark(r) !== (r.what || r.description) ? `<div class="s note">${esc(remark(r))}</div>` : ''}</div>
@@ -564,38 +570,63 @@ function viewHistory(m) {
     <div class="muted" style="font-size:13px;margin:0 4px">${h.rows.length} entries</div>
     ${list || '<div class="card muted">Nothing logged this month.</div>'}`;
 }
-// Insights: where the money goes, and what your own entries say through a few behavioral-economics lenses. All worked out on this phone
-const SLOT = { 'Food & coffee': 1, 'Gifts & occasions': 2, 'Rides & delivery': 3, Shopping: 4, 'Groceries & stores': 5, 'Gym & fitness': 6, 'Bills & utilities': 7 };
+// Insights: where the money goes, and what the month's own numbers show. All worked out on this phone
+const SLOT = { 'Food & coffee': 1, 'Gifts & occasions': 2, 'Rides & delivery': 3, 'Gym & fitness': 4, 'Groceries & stores': 5, Health: 6, Family: 7 };
 function catSlots(cats) { // a category keeps its colour from month to month; the rest take free slots, then grey
   const used = {}, out = {}; cats.forEach(c => { if (SLOT[c]) { out[c] = SLOT[c]; used[SLOT[c]] = 1; } });
   cats.forEach(c => { if (out[c]) return; for (let s = 1; s <= 7; s++) if (!used[s]) { out[c] = s; used[s] = 1; return; } out[c] = 0; });
   return out;
 }
 const sv = s => s ? `var(--s${s})` : 'var(--soft)';
-function donut(parts, total) {
+// what a cost really is: a coach paid as a bill is fitness, meds paid as a bill are health
+function realCat(r) {
+  if (r.type === 'Family') return 'Family';
+  const t = [r.what, r.description, r.note].join(' ');
+  if (/coach|kuya rod|gym|fitness|pilates|trainer(?!.*dog)/i.test(t) && !/dog/i.test(t)) return 'Gym & fitness';
+  if (/inject|meds?\b|medicine|pharm|clinic|doctor|dentist|dental|lab test/i.test(t)) return 'Health';
+  return r.category || 'Other';
+}
+const spendRows = rows => rows.filter(r => (+r.out || 0) > 0 && (ownSpend(r) || (r.type === 'Transfer' && !isCredit(r.who) && (S.lists.accounts || []).indexOf(r.who) < 0 && realCat(r) !== r.category)));
+function pieParts(rows) {
+  const by = {}; rows.forEach(r => { const c = realCat(r); by[c] = (by[c] || 0) + (+r.out || 0); });
+  const order = Object.keys(by).sort((a, b) => by[b] - by[a]), top = order.slice(0, 7), rest = order.slice(7);
+  const slots = catSlots(top), total = order.reduce((t, c) => t + by[c], 0);
+  return { total, order, parts: top.map(c => ({ c, v: by[c], s: slots[c] })).concat(rest.length ? [{ c: 'Everything else', v: rest.reduce((t, c) => t + by[c], 0), s: 0, rest }] : []) };
+}
+function donut(parts, total, size) {
   const R = 70, C = 2 * Math.PI * R, gap = parts.length > 1 ? 2 : 0; let at = 0;
   const segs = parts.map(p => { const len = p.v / total * C, d = Math.max(0.01, len - gap);
     const s = `<circle cx="90" cy="90" r="${R}" fill="none" stroke="${sv(p.s)}" stroke-width="26" stroke-dasharray="${d} ${C - d}" stroke-dashoffset="${-at}" data-tip="${esc(p.c)}: ${peso0(p.v)}, ${Math.round(p.v / total * 100)}%"><title>${esc(p.c)} ${peso0(p.v)}</title></circle>`;
     at += len; return s; }).join('');
-  return `<svg viewBox="0 0 180 180" class="donut" role="img" aria-label="Spending by category"><g transform="rotate(-90 90 90)">${segs}</g>
+  return `<svg viewBox="0 0 180 180" class="donut" style="width:${size || 190}px" role="img" aria-label="Spending by category"><g transform="rotate(-90 90 90)">${segs}</g>
     <text x="90" y="84" text-anchor="middle" class="dn-l">Spent</text><text x="90" y="106" text-anchor="middle" class="dn-v">${peso0(total)}</text></svg>`;
 }
-function dayBars(days, lim) { // everyday spending each day, with the daily amount as a step line
-  const n = days.length, W = 340, H = 130, top = Math.max(1, ...days.map(d => Math.max(d.v, lim(d.d)))) * 1.08, bw = W / n;
+const kfmt = v => v >= 1000 ? (Math.round(v / 100) / 10).toString().replace(/\.0$/, '') + 'k' : String(Math.round(v));
+// bars per day with a y axis, an optional dashed limit line with its own tag, and optional marked days
+function dayChart(days, o) {
+  const n = days.length, L = 30, W = 340, H = 130, lim = o.lim, mx0 = Math.max(1, ...days.map(d => Math.max(d.v, lim ? lim(d.d) : 0)));
+  const step = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000].find(s => mx0 / s <= 4) || 100000, top = Math.ceil(mx0 / step) * step, bw = (W - L) / n;
   const y = v => H - v / top * H;
-  const bars = days.map((d, i) => { const h = Math.max(d.v ? 2 : 0, H - y(d.v)), over = d.v > lim(d.d);
-    return `<g data-tip="${esc(niceDate(d.d))}: ${peso0(d.v)} of ${peso0(lim(d.d))}"><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>
-      <rect x="${i * bw + 1}" y="${H - h}" width="${Math.max(1, bw - 2)}" height="${h}" rx="${Math.min(4, (bw - 2) / 2)}" fill="${over ? 'var(--warn)' : 'var(--s1)'}"/></g>`; }).join('');
-  let path = ''; days.forEach((d, i) => { const yy = y(lim(d.d)).toFixed(1); path += (i ? `L${i * bw},${yy}` : `M0,${yy}`) + `L${(i + 1) * bw},${yy}`; });
-  return `<svg viewBox="0 0 ${W} ${H + 16}" class="bars" role="img" aria-label="Spending each day">${bars}<path d="${path}" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="4 3" opacity=".55"/>
-    <text x="0" y="${H + 14}" class="ax">${+days[0].d.slice(8)}</text><text x="${W}" y="${H + 14}" text-anchor="end" class="ax">${+days[n - 1].d.slice(8)}</text></svg>`;
+  let grid = ''; for (let v = 0; v <= top; v += step) grid += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end" class="ax">${kfmt(v)}</text>`;
+  const big = days.reduce((b, d, i) => d.v > days[b].v ? i : b, 0);
+  const bars = days.map((d, i) => { const x = L + i * bw, h = Math.max(d.v ? 2 : 0, H - y(d.v)), over = lim && d.v > lim(d.d), mark = o.mark && o.mark(d.d);
+    return `<g data-tip="${esc(shortDay(d.d))}: ${peso0(d.v)}${lim ? ' of ' + peso0(lim(d.d)) : ''}${mark ? ' · ' + esc(mark) : ''}"><rect x="${x}" y="0" width="${bw}" height="${H}" fill="transparent"/>
+      <rect x="${x + 1}" y="${H - h}" width="${Math.max(1, bw - 2)}" height="${h}" rx="${Math.min(4, (bw - 2) / 2)}" fill="${over ? 'var(--bad)' : mark ? 'var(--s2)' : 'var(--s1)'}"/>
+      ${i === big && d.v ? `<text x="${x + bw / 2}" y="${Math.max(10, H - h - 4)}" text-anchor="middle" class="vl">${kfmt(d.v)}</text>` : ''}</g>`; }).join('');
+  let path = ''; if (lim) days.forEach((d, i) => { const yy = y(lim(d.d)).toFixed(1); path += (i ? `L${L + i * bw},${yy}` : `M${L},${yy}`) + `L${L + (i + 1) * bw},${yy}`; });
+  const ticks = days.map((d, i) => (i === 0 || i === n - 1 || +d.d.slice(8) % 5 === 0) ? `<text x="${L + i * bw + bw / 2}" y="${H + 14}" text-anchor="middle" class="ax">${+d.d.slice(8)}</text>` : '').join('');
+  const ly = lim ? y(lim(days[n - 1].d)) : 0;
+  return `<svg viewBox="0 -10 ${W} ${H + 28}" class="bars" role="img" aria-label="${esc(o.label || 'Spending each day')}">${grid}${bars}
+    ${lim ? `<path d="${path}" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="4 3" opacity=".6"/><rect x="${W - 62}" y="${Math.max(0, ly - 17)}" width="62" height="15" rx="4" class="tagbg"/><text x="${W - 31}" y="${Math.max(11, ly - 6)}" text-anchor="middle" class="tg">limit ${kfmt(lim(days[n - 1].d))}</text>` : ''}${ticks}</svg>`;
 }
-function cmp(a, av, b, bv, fmt) { // two thin bars to compare
-  const mx = Math.max(av, bv, 1), f = fmt || peso0;
-  const one = (l, v, s) => `<div class="cmp"><span>${l}</span><div class="cbar"><i style="width:${Math.max(2, v / mx * 100)}%;background:${sv(s)}"></i></div><b class="num">${f(v)}</b></div>`;
-  return one(a, av, 1) + one(b, bv, 2);
+const keyrow = items => `<div class="keys">${items.map(k => `<span><i style="background:${k[1]}"></i>${k[0]}</span>`).join('')}</div>`;
+function hbars(list) { // label · bar · value, one row each
+  const mx = Math.max(1, ...list.map(x => x[1]));
+  return list.map(x => `<div class="cmp"><span>${x[0]}</span><div class="cbar"><i style="width:${Math.max(2, x[1] / mx * 100)}%;background:${x[2] || sv(1)}"></i></div><b class="num">${peso0(x[1])}</b></div>`).join('');
 }
-const lens = (title, what, fact, vis) => `<div class="card lens"><div class="lt">${title}</div><div class="muted lw">${what}</div>${vis || ''}<p class="lf">${fact}</p></div>`;
+const TAG = { d: ['Data shows', 'tg-d'], s: ['Suggests', 'tg-s'], u: ['Not sure yet', 'tg-u'] };
+const say = (k, t) => `<p class="say"><span class="tagp ${TAG[k][1]}">${TAG[k][0]}</span>${t}</p>`;
+const finding = (head, vis, lines) => `<div class="card lens"><div class="lt">${head}</div>${vis || ''}${lines.join('')}</div>`;
 function viewInsights(m) {
   HM = HM || m.today.slice(0, 7);
   const h = LS.get('hist', {})[HM];
@@ -605,58 +636,53 @@ function viewInsights(m) {
     <b style="font-size:18px">${esc(monthName(HM))}</b><button class="chip" data-hm="1" ${HM >= m.today.slice(0, 7) ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
   if (!h) return head + '<div class="card muted">Loading from your sheet…</div>';
   const rows = h.rows.map(r => ({ ...r, out: +r.out || 0, in: +r.in || 0 }));
-  const own = rows.filter(r => ownSpend(r) && r.out > 0), ev = rows.filter(r => everyday(r) && r.out > 0);
-  const total = own.reduce((t, r) => t + r.out, 0);
+  const all = spendRows(rows), ev = rows.filter(r => everyday(r) && r.out > 0 && r.type === 'Mine');
+  const P = pieParts(all), total = P.total;
   if (!total) return head + '<div class="card muted">Nothing spent this month yet.</div>';
-  // where it goes
-  const by = {}; own.forEach(r => { const c = r.type === 'Family' ? 'Family' : r.category || 'Other'; by[c] = (by[c] || 0) + r.out; });
-  const order = Object.keys(by).sort((a, b) => by[b] - by[a]), top = order.slice(0, 7), rest = order.slice(7).reduce((t, c) => t + by[c], 0);
-  const slots = catSlots(top), parts = top.map(c => ({ c, v: by[c], s: slots[c] })).concat(rest ? [{ c: 'Everything else', v: rest, s: 0 }] : []);
-  const legend = parts.map((p, i) => { const list = p.s || p.c !== 'Everything else' ? own.filter(r => (r.type === 'Family' ? 'Family' : r.category || 'Other') === p.c) : own.filter(r => order.slice(7).includes(r.type === 'Family' ? 'Family' : r.category || 'Other'));
-    const big = list.slice().sort((a, b) => b.out - a.out).slice(0, 4).map(r => line(esc(r.note || r.what || r.description || r.category) + ` <small class="muted">${+r.date.slice(8)}</small>`, peso(r.out))).join('');
+  const inCat = (r, p) => p.rest ? p.rest.includes(realCat(r)) : realCat(r) === p.c;
+  const legend = P.parts.map(p => { const big = all.filter(r => inCat(r, p)).sort((a, b) => b.out - a.out).slice(0, 4).map(r => line(esc(r.note || r.what || r.description || r.category) + ` <small class="muted">${shortDay(r.date)}</small>`, peso(r.out))).join('');
     return `<details class="lg"><summary><i class="dot" style="background:${sv(p.s)}"></i><span class="grow">${esc(p.c)}</span><span class="muted num">${Math.round(p.v / total * 100)}%</span><b class="num">${peso0(p.v)}</b></summary><div class="inner">${big}</div></details>`; }).join('');
-  // day by day
   const last = HM === m.today.slice(0, 7) ? m.today : addDays(addMonth(HM, 1) + '-01', -1), days = [];
-  for (let d = HM + '-01'; d <= last; d = addDays(d, 1)) days.push({ d, v: ev.filter(r => r.date === d).reduce((t, r) => t + r.out, 0) });
-  const lim = d => m.limitOn ? m.limitOn(d) : 0, overN = days.filter(x => x.d < m.today && x.v > lim(x.d)).length;
-  const avg = a => a.length ? a.reduce((t, x) => t + x, 0) / a.length : 0, evTotal = ev.reduce((t, r) => t + r.out, 0);
+  for (let d = HM + '-01'; d <= last; d = addDays(d, 1)) days.push({ d, v: ev.filter(r => r.date === d).reduce((t, r) => t + r.out, 0), all: all.filter(r => r.date === d).reduce((t, r) => t + r.out, 0) });
+  const lim = d => m.limitOn ? m.limitOn(d) : 0, past = days.filter(x => x.d < m.today || HM < m.today.slice(0, 7));
+  const overN = past.filter(x => x.v > lim(x.d)).length;
   const cards = [];
-  // pain of paying: pay-later vs paying now
-  const later = ev.filter(r => /atome|credit|billease|spaylater/i.test(r.account)), now = ev.filter(r => !/atome|credit|billease|spaylater/i.test(r.account));
-  if (later.length >= 3 && now.length >= 3) { const a = avg(later.map(r => r.out)), b = avg(now.map(r => r.out));
-    cards.push(lens('Pain of paying', 'Paying feels like a small loss. When the money leaves later, the sting is softer, so buys tend to get bigger.',
-      `Your average everyday buy on pay-later was <b>${peso0(a)}</b>, against <b>${peso0(b)}</b> when the money left right away${a > b * 1.15 ? `, about ${Math.round((a / b - 1) * 100)}% bigger` : a < b * 0.87 ? ', so pay-later buys were actually smaller' : ', about the same'}.`,
-      cmp('Pay later', a, 'Paid now', b))); }
-  // peanuts effect: small buys
-  const small = ev.filter(r => r.out < 300), sTot = small.reduce((t, r) => t + r.out, 0);
-  if (small.length >= 5) cards.push(lens('The peanuts effect', 'Small amounts feel too small to count, so they slip past the attention big ones get.',
-    `<b>${small.length}</b> buys under ₱300 came to <b>${peso0(sTot)}</b>, ${Math.round(sTot / Math.max(1, evTotal) * 100)}% of your everyday spending.`,
-    cmp('Under ₱300', sTot, 'Everything else', evTotal - sTot)));
-  // what-the-hell effect: the day after going over
-  const past = days.filter(x => x.d < m.today), afterOver = [], afterUnder = [];
-  past.forEach((x, i) => { const nx = days[i + 1]; if (!nx || nx.d >= m.today) return; (x.v > lim(x.d) ? afterOver : afterUnder).push(nx.v); });
-  if (afterOver.length >= 2 && afterUnder.length >= 2) { const a = avg(afterOver), b = avg(afterUnder);
-    cards.push(lens('The what-the-hell effect', 'Once a limit is broken, it is easy to feel the day is lost already, and the next one loosens too.',
-      `The day after going over your daily amount, you spent <b>${peso0(a)}</b> on average. After a day under it: <b>${peso0(b)}</b>. ${a > b * 1.15 ? 'Going over tended to carry into the next day.' : a < b * 0.87 ? 'You tended to pull back after going over.' : 'Going over didn\'t change the next day much.'}`,
-      cmp('After over', a, 'After under', b))); }
-  // house money: right after money comes in
-  const inc = rows.filter(r => r.type === 'Income' && r.in >= 1000).map(r => r.date), near = d => inc.some(x => d >= x && d <= addDays(x, 2));
-  const pIn = past.filter(x => near(x.d)).map(x => x.v), pOut = past.filter(x => !near(x.d)).map(x => x.v);
-  if (pIn.length >= 2 && pOut.length >= 3) { const a = avg(pIn), b = avg(pOut);
-    cards.push(lens('The house-money effect', 'Fresh money feels like extra, so it gets spent more freely than money that has been sitting.',
-      `In the 3 days after money came in you spent <b>${peso0(a)}</b> a day. Other days: <b>${peso0(b)}</b>.`, cmp('After money in', a, 'Other days', b))); }
-  // weekends
-  const we = past.filter(x => [0, 6].includes(new Date(x.d + 'T12:00:00Z').getUTCDay())).map(x => x.v), wd = past.filter(x => ![0, 6].includes(new Date(x.d + 'T12:00:00Z').getUTCDay())).map(x => x.v);
-  if (we.length >= 2 && wd.length >= 4) { const a = avg(we), b = avg(wd);
-    cards.push(lens('Mental accounting', 'We sort money into labels in our heads, like weekend money, and each label gets its own rules.',
-      `Weekends averaged <b>${peso0(a)}</b> a day, weekdays <b>${peso0(b)}</b>.`, cmp('Weekend day', a, 'Weekday', b))); }
-  // spending on others
-  const fam = rows.filter(r => r.type === 'Family' && r.out > 0).reduce((t, r) => t + r.out, 0), fr = rows.filter(r => r.type === 'Fronted' && r.out > 0).reduce((t, r) => t + r.out, 0);
-  if (fam + fr > 0) cards.push(lens('Warm glow', 'Spending on other people feels good in its own way, so it is easy to give it its own pocket.',
-    `<b>${peso0(fam + fr)}</b> went to other people: ${peso0(fam)} for family${fr ? `, ${peso0(fr)} paid for others to pay back` : ''}.`));
-  return head + `<div class="card">${donut(parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
-    <h2>Day by day</h2><div class="card">${dayBars(days, lim)}<div class="muted vtip" aria-live="polite">${overN ? `Orange days went over your daily amount (${overN} so far). The dashed line is your daily amount.` : 'The dashed line is your daily amount.'}</div><div class="muted" style="font-size:13px">Everyday spending only. Bills, gifts and family aren't in these bars.</div></div>
-    ${cards.length ? '<h2>What your habits show</h2>' + cards.join('') : '<div class="card muted">Log a few more days and patterns will show here.</div>'}`;
+  // 1. payday effect: how much went out in the 2 days after a pay landed
+  const pays = rows.filter(r => r.type === 'Income' && r.in >= 10000).map(r => r.date).filter((d, i, a) => a.indexOf(d) === i);
+  if (pays.length) {
+    const near = d => pays.some(p => d >= p && d <= addDays(p, 1)), nearTot = days.filter(x => near(x.d)).reduce((t, x) => t + x.all, 0), share = nearTot / total;
+    const nd = days.filter(x => near(x.d)).length, perNear = nearTot / Math.max(1, nd), perOther = (total - nearTot) / Math.max(1, days.length - nd);
+    if (share >= 0.15) cards.push(finding(`${Math.round(share * 100)}% of the month's spending went out in the 2 days after pay landed`,
+      dayChart(days.map(x => ({ d: x.d, v: x.all })), { mark: d => pays.includes(d) ? 'pay landed' : near(d) ? 'day after pay' : '', label: 'All spending each day, pay days marked' }) + keyrow([['Pay day and the day after', 'var(--s2)'], ['Other days', 'var(--s1)']]),
+      [say('d', `${peso0(nearTot)} went out on ${nd} day${nd > 1 ? 's' : ''}. That's ${peso0(perNear)} a day, against ${peso0(perOther)} on other days.`),
+       say('s', 'Money feels most plentiful right after it lands, so the biggest decisions tend to happen then. This is called the payday effect.')]));
+  }
+  // 2. family: planned vs not planned
+  const fam = rows.filter(r => r.out > 0 && r.type === 'Family'), famPlan = fam.filter(r => r.bill), famOff = fam.filter(r => !r.bill);
+  const fT = fam.reduce((t, r) => t + r.out, 0), fP = famPlan.reduce((t, r) => t + r.out, 0), fU = fT - fP;
+  if (fT > 0) { const dly = fU / Math.max(1, past.length); cards.push(finding(`${peso0(fT)} went to family, ${peso0(fU)} of it not planned`,
+    hbars([['Planned', fP, sv(5)], ['Not planned', fU, 'var(--bad)']]),
+    [say('d', `Unplanned family spending came to about ${peso0(dly)} a day${lim(m.today) ? `, ${Math.round(dly / Math.max(1, lim(m.today)) * 100)}% of your daily amount` : ''}.`),
+     say('s', 'Spending for family is hard to say no to in the moment, so a share decided before the outing holds better than one decided at the table.')])); }
+  // 3. Atome: how fast it refilled after paying it
+  const atPay = rows.filter(r => r.type === 'Transfer' && /atome/i.test(r.who) && r.out > 0).sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (atPay) { const after = rows.filter(r => /atome/i.test(r.account) && r.out > 0 && r.date >= atPay.date && r.type !== 'Transfer'), aT = after.reduce((t, r) => t + r.out, 0);
+    const lastBuy = after.reduce((d, r) => r.date > d ? r.date : d, atPay.date), gap = Math.round((new Date(lastBuy) - new Date(atPay.date)) / 864e5);
+    if (aT >= atPay.out * 0.3) cards.push(finding(`Atome was back to ${peso0(aT)} ${gap ? gap + ' day' + (gap > 1 ? 's' : '') : 'the same day'} after you paid it`,
+      hbars([['Paid off ' + shortDay(atPay.date), atPay.out, sv(3)], ['New on Atome since', aT, 'var(--bad)']]),
+      [say('d', `Biggest since then: ${esc(after.sort((a, b) => b.out - a.out).slice(0, 2).map(r => (r.note || r.what) + ' ' + peso0(r.out)).join(', '))}.`),
+       say('s', 'Pay-later moves a cost to next month without making it smaller, and next month\'s pay is the same size.')])); }
+  // 4. everyday spending, week by week
+  const weeks = []; past.forEach(x => { const w = Math.floor((+x.d.slice(8) - 1) / 7); (weeks[w] = weeks[w] || { from: x.d, v: 0, n: 0, lim: 0 }); weeks[w].v += x.v; weeks[w].n++; weeks[w].lim += lim(x.d); });
+  const wk = weeks.filter(Boolean).filter(w => w.n >= 3);
+  if (wk.length >= 2) { const a = wk[0].v / wk[0].n, b = wk[wk.length - 1].v / wk[wk.length - 1].n, ch = Math.round((b / Math.max(1, a) - 1) * 100);
+    cards.push(finding(`Everyday spending ${ch <= -10 ? 'fell' : ch >= 10 ? 'rose' : 'held'} from ${peso0(a)} to ${peso0(b)} a day`,
+      hbars(wk.map(w => ['From ' + shortDay(w.from), w.v / w.n, w.v > w.lim ? 'var(--bad)' : sv(1)])),
+      [say('d', `${overN} of ${past.length} days went over your daily amount.`),
+       say(ch <= -10 ? 's' : 'u', ch <= -10 ? 'Writing every buy down adds a pause before paying, and it shows most on small buys.' : 'A few weeks is a short sample. Next month will show whether this holds.')])); }
+  return head + `<div class="card">${donut(P.parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
+    <h2>Day by day</h2><div class="card">${dayChart(days, { lim, label: 'Everyday spending each day' })}${keyrow([['Under your daily amount', 'var(--s1)'], ['Over', 'var(--bad)']])}<div class="muted vtip" aria-live="polite"></div></div>
+    ${cards.length ? '<h2>What the numbers show</h2>' + cards.join('') : '<div class="card muted">Log a few more days and findings will show here.</div>'}`;
 }
 document.addEventListener('click', e => { const g = e.target.closest('[data-tip]'); if (!g) return; const tip = g.closest('.card') && g.closest('.card').querySelector('.vtip'); if (tip) tip.textContent = g.dataset.tip; });
 const SHOT_READY = true; // on once the on-phone text reader is in vendor/tesseract
@@ -795,12 +821,13 @@ function outlookCard(m) {
   const o = m.outlook; if (!o) return '';
   const set = o.lines.reduce((t, l) => t + l[1], 0), left = o.allowed - set;
   const all = Math.max(1, o.keep + o.hold + set + Math.max(0, left)), seg = (v, h) => v > 0 ? `<i class="c-${h}" style="width:${v / all * 100}%"></i>` : '';
-  return `<div class="card hero"><div class="muted">You can spend a day, until ${esc(shortDay(o.end))}</div>
-    <div class="big num" style="color:var(--${o.free < 0 ? 'bad' : 'good'})">${peso(o.perDay)}</div>
-    <div class="split" aria-hidden="true">${seg(o.keep, 'green')}${seg(o.hold, 'amber')}${seg(set, 'red')}${seg(left, 'blue')}</div>
-    ${line('<strong>Money I have</strong>', peso0(o.have))}${line('Savings, locked', '−' + peso0(o.keep), '', 'green')}${o.hold ? line('Company money', '−' + peso0(o.hold), '', 'amber') : ''}${o.plus ? line('Coming in, to spend', '+' + peso0(o.plus)) : ''}
-    <details class="mfold" data-d="aside"><summary class="mrow"><i class="key c-red"></i><span>Bills and plans</span><b class="num">−${peso0(set)}</b></summary><div class="inner">${o.lines.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>
-    ${line(left < 0 ? '<strong>Short by</strong>' : '<strong>Left for everyday</strong>', peso0(Math.abs(left)), left < 0 ? 'bad' : '', 'blue')}
+  return `<div class="card hero"><div class="muted">${left < 0 ? 'Short by' : 'Spending power'}, until ${esc(shortDay(o.end))}</div>
+    <div class="big num" style="color:var(--${left < 0 ? 'bad' : 'good'})">${peso0(Math.abs(left))}</div>
+    <div class="muted" style="margin-top:-2px">${o.perDay > 0 ? peso(o.perDay) + ' a day' : 'Nothing left to spend a day'}</div>
+    <div class="split" aria-hidden="true">${seg(left, 'blue')}${seg(o.keep, 'green')}${seg(o.hold, 'amber')}${seg(set, 'red')}</div>
+    ${line('Savings, locked', peso0(o.keep), '', 'green')}${o.hold ? line('Company money', peso0(o.hold), '', 'amber') : ''}
+    <details class="mfold" data-d="aside"><summary class="mrow"><i class="key c-red"></i><span>Bills and plans</span><b class="num">${peso0(set)}</b></summary><div class="inner">${o.lines.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>
+    ${o.plus ? line('Coming in, to spend', '+' + peso0(o.plus)) : ''}${line('<strong>Money I have</strong>', peso0(o.have))}
     ${o.later.length ? `<details class="mfold" data-d="later"><summary class="mrow"><span>Bills for my ${esc(shortDay(o.end))} pay</span><b class="num">${peso0(o.later.reduce((t, l) => t + l[1], 0))}</b></summary><div class="inner">${o.later.map(l => line(esc(l[0]), peso(l[1]))).join('')}</div></details>` : ''}</div>`;
 }
 // ---- budget dates (Me) ----
