@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.18.0';
+const VERSION = '1.19.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -61,7 +61,7 @@ function db() {
   return dbp;
 }
 async function dbAll(store) { const d = await db(); return new Promise((res, rej) => { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-async function dbPut(store, obj) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = () => { touchSafe(); res(); }; t.onerror = () => rej(t.error); }); }
+async function dbPut(store, obj) { if (store === 'tx') LS.set('logAt', Date.now()); const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = () => { touchSafe(); res(); }; t.onerror = () => rej(t.error); }); }
 async function dbDel(store, id) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).delete(id); t.oncomplete = () => { touchSafe(); res(); }; t.onerror = () => rej(t.error); }); }
 async function dbClear(store) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).clear(); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
 
@@ -250,6 +250,7 @@ async function sync() {
         if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
         if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { toast('Could not send: ' + (r.error || 'unknown')); }
         let q = LS.get('queue', []).filter(x => x.id !== item.id);
+        if (r.ok && /log|edit|del/.test(item.kind)) LS.set('logAt', Date.now());
         if (item.kind === 'log' && r.ok) { const d = acctSums([item.body]); // a balance still waiting must count entries that went ahead of it
           q = q.map(x => held[x.id] && x.kind === 'bal' && !x.body.clear && d[x.body.account] ? { ...x, body: { ...x.body, amount: Math.round((x.body.amount + d[x.body.account]) * 100) / 100 } } : x); }
         LS.set('queue', q);
@@ -272,7 +273,7 @@ async function sync() {
   } finally { syncing = false; }
   render(true);
 }
-function enqueue(kind, body) { const q = LS.get('queue', []); q.push({ id: uid(), kind, body }); LS.set('queue', q); sync(); }
+function enqueue(kind, body) { if (kind === 'log' || kind === 'edit' || kind === 'del') LS.set('logAt', Date.now()); const q = LS.get('queue', []); q.push({ id: uid(), kind, body }); LS.set('queue', q); sync(); }
 
 // ---------------- Ipon on screen ----------------
 const ART = {
@@ -579,10 +580,20 @@ function moneyHeroNL(m) { // spending power on top, then where the rest of the m
     <div class="mtiles">${tile('🔒', 'green', 'Savings', peso0(o.keep), 'Locked')}${o.hold ? tile('🏢', 'amber', 'Company money', peso0(o.hold), 'Not yours to spend') : ''}
       ${tile('🧾', 'red', 'Bills and plans', peso0(set), o.lines.length + ' to pay', 'data-go-in="owed"')}${tile('👛', 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : 'All accounts')}</div>`;
 }
+const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own logo files)
+  [/rcbc/i, '#0b3a8f', '#fff', 'RCBC', 11], [/maya/i, '#0d0d0d', '#2be37a', 'maya', 12], [/mari/i, '#ff6a13', '#fff', 'Mari', 11.5],
+  [/atome/i, '#efff4a', '#111', 'atome', 10.5], [/gotyme/i, '#00b3c6', '#fff', 'GoTyme', 9], [/gcash/i, '#0a6cff', '#fff', 'GCash', 9.5],
+  [/bpi/i, '#b3171f', '#fff', 'BPI', 13], [/bdo/i, '#0a2f8f', '#ffd400', 'BDO', 13], [/union/i, '#f47a20', '#fff', 'UB', 13],
+  [/seabank/i, '#ff5a1f', '#fff', 'Sea', 12], [/cimb/i, '#7a0019', '#fff', 'CIMB', 10.5], [/tonik/i, '#6b2bd9', '#fff', 'tonik', 10.5]];
+function bankMark(name) {
+  if (/cash|wallet/i.test(name)) return '<i class="bank" style="background:#1f8f4e;color:#fff;font-size:20px">💵</i>';
+  const b = BANK.find(x => x[0].test(name)) || (() => { const h = [...name].reduce((t, c) => t + c.charCodeAt(0), 0) % 6, C = ['#3f6fd8', '#d8573f', '#2f9e6a', '#9a5bd8', '#d89a2f', '#2f8fa8'][h]; return [0, C, '#fff', name.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase(), 13]; })();
+  return `<i class="bank" style="background:${b[1]};color:${b[2]};font-size:${b[4]}px">${esc(b[3])}</i>`;
+}
 function accountsNL(m) {
   const b = moneyOf(m);
   if (!b.any) return `<button class="card linkrow" data-go-in="settings" data-to="bal">${icon(LOOK.bal)}<span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
-  const one = (x, cr) => `<div class="acct ${cr ? 'cr' : ''}"><i class="ic c-${cr ? 'red' : 'green'}" aria-hidden="true">${cr ? '💳' : /cash/i.test(x.account) ? '💵' : '🏦'}</i><span>${esc(x.account)}</span><b class="num" style="${x.balance < 0 && !cr ? 'color:var(--bad)' : ''}">${peso0(cr ? Math.max(0, -x.balance) : x.balance)}</b><small>${cr ? 'You owe' : 'Balance'}</small></div>`;
+  const one = (x, cr) => `<div class="acct ${cr ? 'cr' : ''}">${bankMark(x.account)}<span>${esc(x.account)}</span><b class="num" style="${x.balance < 0 && !cr ? 'color:var(--bad)' : ''}">${peso0(cr ? Math.max(0, -x.balance) : x.balance)}</b><small>${cr ? 'You owe' : 'Balance'}</small></div>`;
   return `<div class="row" style="margin:18px 4px 8px"><h2 style="margin:0">My accounts</h2><b class="num">${peso0(b.total)}</b></div>
     <div class="accts">${b.own.map(x => one(x)).join('')}${b.cr.map(x => one(x, true)).join('')}</div>
     <div class="row" style="justify-content:flex-start;gap:8px;margin:4px 0 6px"><button class="chip small" data-act="moveMoney">🔁 Move money</button><button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button></div>`;
@@ -704,7 +715,7 @@ async function loadHistory(month) {
 function viewHistory(m) {
   HM = HM || m.today.slice(0, 7);
   const h = LS.get('hist', {})[HM];
-  if (!h || Date.now() - h.at > 60000) loadHistory(HM);
+  if (stale(h)) loadHistory(HM);
   const nav = `<div class="row" style="margin:4px 0 12px"><button class="chip" data-hm="-1" ${h && h.first >= HM ? 'disabled style="opacity:.35"' : ''}>‹</button>
     <b style="font-size:18px">${esc(monthName(HM))}</b><button class="chip" data-hm="1" ${HM >= m.today.slice(0, 7) ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
   if (!h) return `<div class="row"><h1>History</h1><button class="chip" data-go-in="today">Back</button></div>${nav}<div class="card muted">Loading from your sheet…</div>`;
@@ -780,15 +791,24 @@ function hbars(list) { // label · bar · value, one row each
 const TAG = { d: ['Data shows', 'tg-d'], s: ['Suggests', 'tg-s'], u: ['Not sure yet', 'tg-u'] };
 const say = (k, t) => `<p class="say"><span class="tagp ${TAG[k][1]}">${TAG[k][0]}</span>${t}</p>`;
 const finding = (head, vis, lines) => `<div class="card lens"><div class="lt">${head}</div>${vis || ''}${lines.join('')}</div>`;
+let IV = 'month', IW = 0; // Insights by month or by week (weeks back from this one)
+const stale = h => !h || Date.now() - h.at > 60000 || h.at < LS.get('logAt', 0);
+function monthRows(mo) { // the month from the sheet, plus entries still on their way
+  const h = LS.get('hist', {})[mo]; if (stale(h)) loadHistory(mo); if (!h) return null;
+  const have = {}; h.rows.forEach(r => { have[r.id] = 1; });
+  const q = LS.get('queue', []).filter(x => x.kind === 'log' && (x.body.date || '').slice(0, 7) === mo && !have['a' + x.body.cid]).map(x => ({ ...x.body, what: x.body.description }));
+  return h.rows.concat(q).map(r => ({ ...r, out: +r.out || 0, in: +r.in || 0 }));
+}
+const ivSeg = () => `<div class="seg" style="margin:2px 0 10px"><button data-iv="week" class="${IV === 'week' ? 'on' : ''}">This week</button><button data-iv="month" class="${IV === 'month' ? 'on' : ''}">Month</button></div>`;
 function viewInsights(m) {
+  if (IV === 'week') return viewWeek(m);
   HM = HM || m.today.slice(0, 7);
-  const h = LS.get('hist', {})[HM];
-  if (!h || Date.now() - h.at > 60000) loadHistory(HM);
-  const head = `<div class="row"><h1>Insights</h1><button class="chip" data-go-in="today">Back</button></div>
+  const h = LS.get('hist', {})[HM]; monthRows(HM);
+  const head = `<div class="row"><h1>Insights</h1><button class="chip" data-go-in="today">Back</button></div>${ivSeg()}
     <div class="row" style="margin:4px 0 12px"><button class="chip" data-hm="-1" ${h && h.first >= HM ? 'disabled style="opacity:.35"' : ''}>‹</button>
     <b style="font-size:18px">${esc(monthName(HM))}</b><button class="chip" data-hm="1" ${HM >= m.today.slice(0, 7) ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
   if (!h) return head + '<div class="card muted">Loading from your sheet…</div>';
-  const rows = h.rows.map(r => ({ ...r, out: +r.out || 0, in: +r.in || 0 }));
+  const rows = monthRows(HM);
   const all = spendRows(rows), ev = rows.filter(r => everyday(r) && r.out > 0 && r.type === 'Mine');
   const P = pieParts(all), total = P.total;
   if (!total) return head + '<div class="card muted">Nothing spent this month yet.</div>';
@@ -836,6 +856,37 @@ function viewInsights(m) {
   return head + (NEW() ? insightsTopNL(days, past, total, lim) : '') + `<div class="card">${donut(P.parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
     <h2>Day by day</h2><div class="card">${dayChart(days, { lim, label: 'Everyday spending each day' })}${keyrow([['Under your daily amount', 'var(--s1)'], ['Over', 'var(--bad)']])}<div class="muted vtip" aria-live="polite"></div></div>
     ${cards.length ? '<h2>What the numbers show</h2>' + cards.join('') : '<div class="card muted">Log a few more days and findings will show here.</div>'}`;
+}
+function viewWeek(m) {
+  const dow = d => (new Date(d + 'T12:00:00').getDay() + 6) % 7, mon = addDays(addDays(m.today, -dow(m.today)), -7 * IW), sun = addDays(mon, 6), pmon = addDays(mon, -7);
+  const head = `<div class="row"><h1>Insights</h1><button class="chip" data-go-in="today">Back</button></div>${ivSeg().replace('This week', 'Week')}
+    <div class="row" style="margin:4px 0 12px"><button class="chip" data-iw="1">‹</button><b style="font-size:18px">${esc(shortDay(mon))} to ${esc(shortDay(sun))}</b><button class="chip" data-iw="-1" ${IW <= 0 ? 'disabled style="opacity:.35"' : ''}>›</button></div>`;
+  const mos = [...new Set([pmon, mon, sun].map(d => d.slice(0, 7)))], got = mos.map(monthRows);
+  if (got.some(x => !x)) return head + '<div class="card muted">Loading from your sheet…</div>';
+  const rows = [].concat(...got), lim = d => m.limitOn ? m.limitOn(d) : 0;
+  const inW = (r, a, b) => r.date >= a && r.date <= b, wk = rows.filter(r => inW(r, mon, sun)), pw = rows.filter(r => inW(r, pmon, addDays(mon, -1)));
+  const all = spendRows(wk), P = pieParts(all), total = P.total;
+  const evOf = rs => rs.filter(r => everyday(r) && r.out > 0 && r.type === 'Mine');
+  const days = []; for (let d = mon; d <= sun; d = addDays(d, 1)) days.push({ d, v: evOf(wk).filter(r => r.date === d).reduce((t, r) => t + r.out, 0), all: all.filter(r => r.date === d).reduce((t, r) => t + r.out, 0) });
+  const past = days.filter(x => x.d <= m.today && (x.d < m.today || x.v > 0));
+  if (!total) return head + '<div class="card muted">Nothing spent this week yet.</div>';
+  const legend = P.parts.map(p => `<div class="lg"><div class="summ"><i class="dot" style="background:${sv(p.s)}"></i><span class="grow">${esc(p.c)}</span><span class="muted num">${Math.round(p.v / total * 100)}%</span><b class="num">${peso0(p.v)}</b></div></div>`).join('');
+  const by = rs => { const o = {}; spendRows(rs).forEach(r => { const c = realCat(r); o[c] = (o[c] || 0) + r.out; }); return o; };
+  const A = by(wk), B = by(pw), cats = [...new Set([...Object.keys(A), ...Object.keys(B)])].sort((x, y) => (A[y] || 0) - (A[x] || 0)).slice(0, 5);
+  const pT = spendRows(pw).reduce((t, r) => t + r.out, 0), ch = pT ? Math.round((total / pT - 1) * 100) : null;
+  const mv = cats.map(c => [c, (A[c] || 0) - (B[c] || 0)]).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))[0];
+  const evW = past.reduce((t, x) => t + x.v, 0), evL = (() => { const n = 7; return evOf(pw).reduce((t, r) => t + r.out, 0) / n; })(), overN = past.filter(x => x.v > lim(x.d)).length;
+  const cards = [];
+  if (pT) cards.push(finding(`${ch <= -5 ? 'Down' : ch >= 5 ? 'Up' : 'About the same'}: ${peso0(total)} this week against ${peso0(pT)} the week before`,
+    cats.map(c => `<div class="cmp2"><span>${esc(c)}</span><div class="cbar"><i style="width:${Math.max(2, (A[c] || 0) / Math.max(1, ...cats.map(k => Math.max(A[k] || 0, B[k] || 0))) * 100)}%;background:${(A[c] || 0) > (B[c] || 0) ? 'var(--bad)' : sv(1)}"></i><i class="was" style="width:${Math.max(2, (B[c] || 0) / Math.max(1, ...cats.map(k => Math.max(A[k] || 0, B[k] || 0))) * 100)}%"></i></div><b class="num">${peso0(A[c] || 0)}</b></div>`).join('') + keyrow([['This week', sv(1)], ['Week before', 'var(--line)'], ['More than last week', 'var(--bad)']]),
+    [say('d', mv && Math.abs(mv[1]) >= 100 ? `Biggest change: ${esc(mv[0])}, ${mv[1] > 0 ? 'up' : 'down'} ${peso0(Math.abs(mv[1]))}.` : 'No category moved much.'),
+     say(ch !== null && ch >= 15 ? 's' : 'u', ch !== null && ch >= 15 ? 'One big week often comes from one or two buys, not a habit. Check the top items before cutting everyday spending.' : 'One week is a small sample. The month view shows whether it holds.')]));
+  if (past.length) cards.push(finding(`${overN} of ${past.length} day${past.length > 1 ? 's' : ''} went over your daily amount`, '',
+    [say('d', `Everyday spending came to ${peso0(evW / past.length)} a day${pw.length ? `, against ${peso0(evL)} the week before` : ''}.`),
+     say(overN ? 's' : 'd', overN ? 'Days over usually cluster on weekends and outings. Setting the amount for those days before going out holds better than deciding at the table.' : 'Every day stayed under. Keep logging the same way.')]));
+  return head + insightsTopNL(days, past.length ? past : days.slice(0, 1), total, lim) + `<div class="card">${donut(P.parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice</div><div class="legend">${legend}</div></div>
+    <h2>Day by day</h2><div class="card">${dayChart(days, { lim, label: 'Everyday spending each day' })}${keyrow([['Under your daily amount', 'var(--s1)'], ['Over', 'var(--bad)']])}<div class="muted vtip" aria-live="polite"></div></div>
+    ${cards.length ? '<h2>What the numbers show</h2>' + cards.join('') : ''}`;
 }
 document.addEventListener('click', e => { const g = e.target.closest('[data-tip]'); if (!g) return; const tip = g.closest('.card') && g.closest('.card').querySelector('.vtip'); if (tip) tip.textContent = g.dataset.tip; });
 const SHOT_READY = true; // on once the on-phone text reader is in vendor/tesseract
@@ -1378,6 +1429,8 @@ function bind(m) {
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
     if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
     if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
+    if (t.dataset.iv) { IV = t.dataset.iv; IW = 0; return render(true); }
+    if (t.dataset.iw) { IW = Math.max(0, IW + +t.dataset.iw); return render(true); }
     if (t.dataset.look) { S.look = t.dataset.look; saveSettings(); applyLook(); toast(NEW() ? 'New look on' : 'Classic look on'); return render(true); }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }

@@ -283,3 +283,9 @@ summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); 
 .mecard .grow { flex: 1; min-width: 0; } .mecard b { font-size: 18px; }
 .nl .fold > summary .ic { width: 38px; height: 38px; font-size: 19px; }
 .nl .card { border-radius: 24px; }
+.bank { width: 40px; height: 40px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-style: normal; font-weight: 800; letter-spacing: -.02em; margin-bottom: 8px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.lg .summ { display: flex; align-items: center; gap: 10px; padding: 9px 0; }
+.cmp2 { display: grid; grid-template-columns: 96px 1fr 70px; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
+.cmp2 span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .cmp2 b { text-align: right; }
+.cmp2 .cbar { display: flex; flex-direction: column; gap: 3px; }
+.cmp2 .cbar i { display: block; height: 8px; border-radius: 4px; } .cmp2 .cbar i.was { height: 5px; background: var(--line); }
