@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.17.0';
+const VERSION = '1.18.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -563,6 +563,44 @@ function applyLook() {
     b.innerHTML = '<svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4v8l6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Insights';
   } else { t.innerHTML = TAB0.t; if (b.dataset.was) { b.dataset.go = 'owed'; delete b.dataset.was; } b.innerHTML = TAB0.b; }
 }
+// ---- New look for Money, Log, Insights and Me ----
+function moneyHeroNL(m) { // spending power on top, then where the rest of the money sits, as tiles
+  const o = m.outlook; if (!o) return everydayCard(m);
+  const set = o.lines.reduce((t, l) => t + l[1], 0), left = o.allowed - set;
+  const parts = [[Math.max(0, left), 'var(--s1)'], [o.keep, 'var(--good)'], [o.hold, 'var(--warn)'], [set, 'var(--bad)']].filter(p => p[0] > 0);
+  const tot = Math.max(1, parts.reduce((t, p) => t + p[0], 0)), R = 34, C = 2 * Math.PI * R; let at = 0;
+  const ring = parts.map(p => { const len = p[0] / tot * C, d = Math.max(0.01, len - (parts.length > 1 ? 2 : 0)), s = `<circle cx="45" cy="45" r="${R}" fill="none" stroke="${p[1]}" stroke-width="12" stroke-dasharray="${d} ${C - d}" stroke-dashoffset="${-at}"/>`; at += len; return s; }).join('');
+  const tile = (ic, hue, label, v, sub, act) => `<${act ? `button ${act}` : 'div'} class="mtile"><i class="ic c-${hue}" aria-hidden="true">${ic}</i><span class="ml">${label}</span><b class="num">${v}</b>${sub ? `<small>${sub}</small>` : ''}</${act ? 'button' : 'div'}>`;
+  return `<div class="card hero mhero"><div class="row" style="align-items:center">
+      <div><div class="muted">${left < 0 ? 'Short by' : 'Spending power'}, until ${esc(shortDay(o.end))}</div>
+      <div class="big num" style="color:var(--${left < 0 ? 'bad' : 'good'})">${peso0(Math.abs(left))}</div>
+      <div class="muted">${o.perDay > 0 ? peso(o.perDay) + ' a day' : 'Nothing left to spend a day'}</div></div>
+      <svg viewBox="0 0 90 90" class="mring" aria-hidden="true"><g transform="rotate(-90 45 45)">${ring}</g></svg></div></div>
+    <div class="mtiles">${tile('🔒', 'green', 'Savings', peso0(o.keep), 'Locked')}${o.hold ? tile('🏢', 'amber', 'Company money', peso0(o.hold), 'Not yours to spend') : ''}
+      ${tile('🧾', 'red', 'Bills and plans', peso0(set), o.lines.length + ' to pay', 'data-go-in="owed"')}${tile('👛', 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : 'All accounts')}</div>`;
+}
+function accountsNL(m) {
+  const b = moneyOf(m);
+  if (!b.any) return `<button class="card linkrow" data-go-in="settings" data-to="bal">${icon(LOOK.bal)}<span class="grow">Add your balances<small>Type what's in each account once</small></span></button>`;
+  const one = (x, cr) => `<div class="acct ${cr ? 'cr' : ''}"><i class="ic c-${cr ? 'red' : 'green'}" aria-hidden="true">${cr ? '💳' : /cash/i.test(x.account) ? '💵' : '🏦'}</i><span>${esc(x.account)}</span><b class="num" style="${x.balance < 0 && !cr ? 'color:var(--bad)' : ''}">${peso0(cr ? Math.max(0, -x.balance) : x.balance)}</b><small>${cr ? 'You owe' : 'Balance'}</small></div>`;
+  return `<div class="row" style="margin:18px 4px 8px"><h2 style="margin:0">My accounts</h2><b class="num">${peso0(b.total)}</b></div>
+    <div class="accts">${b.own.map(x => one(x)).join('')}${b.cr.map(x => one(x, true)).join('')}</div>
+    <div class="row" style="justify-content:flex-start;gap:8px;margin:4px 0 6px"><button class="chip small" data-act="moveMoney">🔁 Move money</button><button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button></div>`;
+}
+function catGridNL(m, cats, cur) { // tap a category instead of picking from a list
+  const slots = catSlots(cats.slice(0, 7));
+  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${ICON[c] || '•'}</i><span>${esc(c.split(/ & | and /)[0])}</span></button>`).join('')}</div>`;
+}
+function insightsTopNL(days, past, total, lim) {
+  const ev = past.reduce((t, x) => t + x.v, 0), avg = ev / Math.max(1, past.length), over = past.filter(x => x.v > lim(x.d)).length;
+  const t = (l, v, c) => `<div class="itile"><small>${l}</small><b class="num" style="${c ? `color:var(--${c})` : ''}">${v}</b></div>`;
+  return `<div class="itiles">${t('Spent', peso0(total))}${t('Everyday a day', peso0(avg), avg > lim(days[days.length - 1].d) ? 'bad' : 'good')}${t('Days over', over + ' of ' + past.length, over ? 'bad' : 'good')}</div>`;
+}
+function meTopNL(m) {
+  const P = progress(m);
+  return `<div class="card mecard"><img src="${art(m.mood).img}" alt=""><div class="grow"><b>${esc(S.name || 'You')}</b><div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><span class="pill fire">🔥 ${P.streak}</span><span class="pill lvl">⭐ Level ${P.level}</span></div>
+    <div class="bar xp" style="margin-top:8px"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div><small class="muted">${P.into} of ${P.need} XP to level ${P.level + 1}</small></div></div>`;
+}
 function viewToday(m) {
   const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0;
   const outside = m.todayRows.filter(r => !everyday(r) && (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off' || r.type === 'Fronted')).reduce((t, r) => t + (+r.out || 0), 0);
@@ -633,7 +671,8 @@ function viewLog(m) {
   const pick = (field, label, opts, cur, shown) => `<label class="pick"><span>${label}</span><b class="${cur ? '' : 'muted'}">${esc(shown || cur || 'Pick one')}</b>
     <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
   const tiles = isMove ? [] : [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
-  if (F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted')
+  const catOn = F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted', grid = NEW() && catOn ? catGridNL(m, cats, F.cat) : '';
+  if (catOn && !NEW())
     tiles.push(pick('cat', isIn ? 'What for' : 'What was it', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
   if (WHO_TYPES.indexOf(F.type) >= 0)
     tiles.push(pick('who', F.type === 'Payback' ? 'Who paid you' : F.type === 'Family' ? 'For who' : 'Who', [['', 'Pick one'], ...m.lists.people.map(p => [p, p])], F.who));
@@ -644,7 +683,7 @@ function viewLog(m) {
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
   ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
-  <div class="picks">${tiles.join('')}</div>
+  ${grid}<div class="picks">${tiles.join('')}</div>
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
@@ -794,7 +833,7 @@ function viewInsights(m) {
       hbars(wk.map(w => ['From ' + shortDay(w.from), w.v / w.n, w.v > w.lim ? 'var(--bad)' : sv(1)])),
       [say('d', `${overN} of ${past.length} days went over your daily amount.`),
        say(ch <= -10 ? 's' : 'u', ch <= -10 ? 'Writing every buy down adds a pause before paying, and it shows most on small buys.' : 'A few weeks is a short sample. Next month will show whether this holds.')])); }
-  return head + `<div class="card">${donut(P.parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
+  return head + (NEW() ? insightsTopNL(days, past, total, lim) : '') + `<div class="card">${donut(P.parts, total)}<div class="muted vtip" aria-live="polite">Tap a slice or a row</div><div class="legend">${legend}</div></div>
     <h2>Day by day</h2><div class="card">${dayChart(days, { lim, label: 'Everyday spending each day' })}${keyrow([['Under your daily amount', 'var(--s1)'], ['Over', 'var(--bad)']])}<div class="muted vtip" aria-live="polite"></div></div>
     ${cards.length ? '<h2>What the numbers show</h2>' + cards.join('') : '<div class="card muted">Log a few more days and findings will show here.</div>'}`;
 }
@@ -843,7 +882,7 @@ function viewScan(m) {
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
-  const top = `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
+  const top = NEW() ? `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}<div class="card list">${spentFold(m)}${fam}</div>` : `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -1160,7 +1199,7 @@ function viewOwed(m) {
 }
 function viewSettings(m) {
   const sheet = S.mode === 'sheet', b = m.budget;
-  return `<h1>Me</h1>
+  return `<h1>Me</h1>${NEW() ? meTopNL(m) : ''}
   <div class="card"><div class="label" style="margin-top:0">Look</div><div class="seg"><button data-look="classic" class="${NEW() ? '' : 'on'}">Classic</button><button data-look="new" class="${NEW() ? 'on' : ''}">New look</button></div><p class="note">New look adds Home with streaks, levels and badges. Your entries stay the same either way.</p></div>
   <h2>My money</h2>
   <div class="card list">
@@ -1317,6 +1356,7 @@ function bind(m) {
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
+    if (t.dataset.setcat !== undefined) { F.cat = t.dataset.setcat; F.what = $('#what') ? $('#what').value : F.what; return render(); }
     if (t.dataset.dir) { const dir = t.dataset.dir, now = F.type === 'Transfer' ? 'move' : IN_TYPES.indexOf(F.type) >= 0 ? 'in' : 'out'; if (now !== dir) { F.type = { in: 'Income', move: 'Transfer', out: 'Mine' }[dir]; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
     if (t.dataset.bt) { BT = t.dataset.bt; PF = null; return render(); }
     if (t.dataset.bm) { BM = addMonth(BM, +t.dataset.bm); return render(); }
