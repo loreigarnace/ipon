@@ -289,3 +289,4 @@ summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); 
 .cmp2 span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .cmp2 b { text-align: right; }
 .cmp2 .cbar { display: flex; flex-direction: column; gap: 3px; }
 .cmp2 .cbar i { display: block; height: 8px; border-radius: 4px; } .cmp2 .cbar i.was { height: 5px; background: var(--line); }
+img.bank { object-fit: cover; padding: 0; display: block; }

@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.19.0';
+const VERSION = '1.19.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -586,6 +586,8 @@ const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own lo
   [/bpi/i, '#b3171f', '#fff', 'BPI', 13], [/bdo/i, '#0a2f8f', '#ffd400', 'BDO', 13], [/union/i, '#f47a20', '#fff', 'UB', 13],
   [/seabank/i, '#ff5a1f', '#fff', 'Sea', 12], [/cimb/i, '#7a0019', '#fff', 'CIMB', 10.5], [/tonik/i, '#6b2bd9', '#fff', 'tonik', 10.5]];
 function bankMark(name) {
+  const logo = [[/rcbc/i, 'rcbc'], [/atome/i, 'atome'], [/maya/i, 'maya'], [/gotyme/i, 'gotyme'], [/mari/i, 'mari']].find(l => l[0].test(name));
+  if (logo) return `<img class="bank" src="banks/${logo[1]}.png" alt="">`;
   if (/cash|wallet/i.test(name)) return '<i class="bank" style="background:#1f8f4e;color:#fff;font-size:20px">💵</i>';
   const b = BANK.find(x => x[0].test(name)) || (() => { const h = [...name].reduce((t, c) => t + c.charCodeAt(0), 0) % 6, C = ['#3f6fd8', '#d8573f', '#2f9e6a', '#9a5bd8', '#d89a2f', '#2f8fa8'][h]; return [0, C, '#fff', name.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase(), 13]; })();
   return `<i class="bank" style="background:${b[1]};color:${b[2]};font-size:${b[4]}px">${esc(b[3])}</i>`;
