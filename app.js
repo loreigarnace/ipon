@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.16.0';
+const VERSION = '1.16.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -581,6 +581,7 @@ const sv = s => s ? `var(--s${s})` : 'var(--soft)';
 // what a cost really is: a coach paid as a bill is fitness, meds paid as a bill are health
 function realCat(r) {
   if (r.type === 'Family') return 'Family';
+  if (!/^(big one-off|bills & utilities|cash & other|utang \/ loan payment|subscriptions|other|)$/i.test(r.category || '')) return r.category; // only re-sort costs filed under a catch-all
   const t = [r.what, r.description, r.note].join(' ');
   if (/coach|kuya rod|gym|fitness|pilates|trainer(?!.*dog)/i.test(t) && !/dog/i.test(t)) return 'Gym & fitness';
   if (/inject|meds?\b|medicine|pharm|clinic|doctor|dentist|dental|lab test/i.test(t)) return 'Health';
