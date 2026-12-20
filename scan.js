@@ -156,7 +156,38 @@
     return { amount: amount, sure: sure, dir: isIn ? 'in' : 'out', account: account, date: shotDate(raw, today), who: who, category: isIn ? '' : guessCategory(raw) };
   }
 
-  var IponScan = { parseReceipt: parseReceipt, parseList: parseList, parseShot: parseShot, guessCategory: guessCategory };
+  // A screenshot of a bank app's transaction history: many rows, each a name, maybe a date, and an amount.
+  var REL = /^(today|yesterday)\b/i;
+  function histDate(line, today) {
+    var t = String(line), m, mo, d, y;
+    if (REL.test(t)) { var base = new Date(today + 'T12:00:00'); if (/yesterday/i.test(t)) base.setDate(base.getDate() - 1); return base.toISOString().slice(0, 10); }
+    var full = shotDate(t, today); if (full) return full;
+    if ((m = t.match(new RegExp('\\b(' + MONTH + ')\\s*(\\d{1,2})\\b', 'i')))) { mo = MON[m[1].slice(0, 3).toLowerCase()]; d = +m[2]; }
+    else if ((m = t.match(new RegExp('\\b(\\d{1,2})\\s*(' + MONTH + ')', 'i')))) { d = +m[1]; mo = MON[m[2].slice(0, 3).toLowerCase()]; }
+    else if ((m = t.match(/\b(\d{1,2})\/(\d{1,2})\b(?!\/)/))) { mo = +m[1]; d = +m[2]; }
+    if (!mo || !d || mo > 12 || d > 31) return '';
+    y = +today.slice(0, 4); var ymd = y + '-' + (mo < 10 ? '0' : '') + mo + '-' + (d < 10 ? '0' : '') + d;
+    return ymd > today ? (y - 1) + ymd.slice(4) : ymd;
+  }
+  var HIST_NOT = /balance|available|limit|points|rewards|cashback|ref(?:erence)?\b|ref\.|no\.|account\s*no|otp|pin\b|interest\s*rate|see\s*all|view\s*all/i;
+  function parseHistory(text, today) {
+    var lines = String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean), out = [], cur = '', prev = '';
+    lines.forEach(function (line) {
+      var dt = histDate(line, today);
+      var money = amounts(line).filter(function (a) { var seg = line.slice(a.start, a.end); return /₱|PHP|\bP\s?\d/i.test(seg) || /\.\d{2}\b/.test(seg); });
+      if (!money.length || HIST_NOT.test(line)) { if (dt) cur = dt; var bare = line.replace(/[^A-Za-z]/g, ''); if (bare.length >= 3 && !dt && !HIST_NOT.test(line)) prev = line; else if (dt && line.replace(/[^A-Za-z]/g, '').length < 12) prev = prev; return; }
+      var a = money[money.length - 1], before = line.slice(Math.max(0, a.start - 2), a.start);
+      var name = (line.slice(0, a.start) + ' ' + line.slice(a.end)).replace(/[-+−–]\s*$/, '').replace(/\s+/g, ' ').trim();
+      if (dt) name = name.replace(new RegExp('\\b(?:' + MONTH + ')\\s*\\d{1,2}(?:,?\\s*\\d{4})?|\\d{1,2}:\\d{2}\\s*(?:am|pm)?|today|yesterday', 'gi'), '').trim();
+      if (name.replace(/[^A-Za-z]/g, '').length < 3) name = prev;
+      var isIn = /\+\s*$/.test(before) || /\+\s*(₱|PHP|P)?\s*$/.test(line.slice(0, a.start)) || /received|cash\s*in|credited|deposit|refund|incoming/i.test(name);
+      out.push({ what: (name || 'Payment').replace(/[^A-Za-z0-9 .'&@-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50), amount: a.v, dir: isIn ? 'in' : 'out', date: dt || cur });
+      prev = '';
+    });
+    return out;
+  }
+
+  var IponScan = { parseReceipt: parseReceipt, parseList: parseList, parseShot: parseShot, parseHistory: parseHistory, guessCategory: guessCategory };
   if (typeof window !== 'undefined') window.IponScan = IponScan;
   if (typeof module !== 'undefined') module.exports = IponScan;
 })();

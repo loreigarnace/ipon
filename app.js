@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.19.1';
+const VERSION = '1.20.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -533,7 +533,7 @@ function viewHome(m) {
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
-  ${foundCard()}
+  ${foundCard()}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
     ${power !== null ? `<div class="muted">${power < 0 ? 'Short by' : 'Spending power'}, until ${esc(shortDay(o.end))}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
@@ -621,7 +621,7 @@ function viewToday(m) {
   return `
   <h1>Today <span class="muted" style="font-size:15px;font-weight:500">${esc(niceDate(m.today))}</span></h1>
   ${stageHtml(m)}
-  ${foundCard()}<div class="card hero tint c-${over ? 'red' : pct >= 80 ? 'amber' : 'blue'}" style="margin-top:12px">
+  ${foundCard()}${checksCard(m)}<div class="card hero tint c-${over ? 'red' : pct >= 80 ? 'amber' : 'blue'}" style="margin-top:12px">
     <div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div>
     <div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div>
     <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>
@@ -915,7 +915,8 @@ function viewScan(m) {
       <button class="btn" style="margin-top:12px" data-act="scanSaveList">Add all ${SC.res.length} (${peso(SC.res.reduce((t, x) => t + (+x.amount || 0), 0))})</button>`
       : `<div class="card">I couldn't find any amounts. Each line needs a number, like "bigas 250".</div>`;
   }
-  const tabs = `<div class="seg">${SHOT_READY ? `<button data-skind="shot" class="${SC.kind === 'shot' ? 'on' : ''}">Screenshot</button>` : ''}<button data-skind="receipt" class="${SC.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-skind="list" class="${SC.kind === 'list' ? 'on' : ''}">Written list</button></div>`;
+  const tabs = `<div class="seg">${SHOT_READY ? `<button data-skind="check" class="${SC.kind === 'check' ? 'on' : ''}">Missed?</button><button data-skind="shot" class="${SC.kind === 'shot' ? 'on' : ''}">Screenshot</button>` : ''}<button data-skind="receipt" class="${SC.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-skind="list" class="${SC.kind === 'list' ? 'on' : ''}">Written list</button></div>`;
+  if (SC.kind === 'check') return checkView(m, tabs);
   if (SC.kind === 'shot') return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>${tabs}
   <div class="card scanhelp"><b>Log from a screenshot</b><ol>
     <li>Take a screenshot of the payment in your bank or e-wallet app (GCash, Maya, RCBC…).</li>
@@ -932,6 +933,90 @@ function viewScan(m) {
   <textarea id="stext" rows="5" placeholder="${SC.kind === 'receipt' ? 'Tap here, then Scan Text' : 'Tap here, then Scan Text. Or type: bigas 250, ulam 180'}">${esc(SC.text)}</textarea>
   <button class="btn" style="margin:10px 0 14px" data-act="scanRead">Read it</button>${out}`;
 }
+// ---------------- Missed entries: screenshot check + weekly balance check ----------------
+function setBal(a, v) {
+  if (S.mode === 'sheet') { const q = LS.get('queue', []); q.push({ id: uid(), kind: 'bal', body: { action: 'set_balance', account: a, amount: v } }); LS.set('queue', q); sync(); }
+  else { S.bal = S.bal || {}; S.bal[a] = v - (LOCALSUMS[a] || 0); saveSettings(); }
+}
+function matchMissed(items, logged, acct) { // each logged row can match one screenshot row: same amount, same way, within 3 days
+  const used = new Set(), dd = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  const tryPass = (it, sameAcct) => logged.findIndex((r, i) => !used.has(i) && Math.abs((it.dir === 'in' ? r.in : r.out) - it.amount) < 0.01
+    && (!sameAcct || !acct || r.account === acct || (r.type === 'Transfer' && r.who === acct)) && (it.date ? dd(r.date, it.date) <= 3 : true));
+  return items.map(it => { let i = tryPass(it, true); if (i < 0) i = tryPass(it, false);
+    if (i >= 0) { used.add(i); return { ...it, have: logged[i] }; } return { ...it, have: null, on: true, category: it.dir === 'in' ? '' : IponScan.guessCategory(it.what) }; });
+}
+async function fromCheck(m, files) {
+  SC.busy = true; SC.acct = $('#ckAcct') ? $('#ckAcct').value : SC.acct; render(true);
+  let items = [];
+  try { for (const f of files) items = items.concat(IponScan.parseHistory(await shotText(f), m.today)); }
+  catch (e) { SC.busy = false; render(true); return toast("Couldn't read that picture. Try again."); }
+  SC.busy = false;
+  const seen = {}; items = items.filter(x => { const k = [x.what, x.amount, x.date].join('|'); if (seen[k]) return false; seen[k] = 1; return true; }); // two overlapping screenshots
+  if (!items.length) { render(true); return toast("I couldn't find any transactions. Try a screenshot of the history list."); }
+  const mo = m.today.slice(0, 7), months = [addMonth(mo, -1), mo].concat([...new Set(items.map(x => (x.date || mo).slice(0, 7)))]);
+  const got = [...new Set(months)].map(monthRows);
+  if (got.some(x => !x)) { SC.wait = files; toast('Getting your entries from the sheet…'); return render(true); }
+  SC.res = matchMissed(items, [].concat(...got), SC.acct); render(true);
+}
+function checkView(m, tabs) {
+  if (SC.wait) { const f = SC.wait; const mo = m.today.slice(0, 7); if ([addMonth(mo, -1), mo].every(x => LS.get('hist', {})[x])) { SC.wait = null; setTimeout(() => fromCheck(m, f), 0); } }
+  const accts = m.lists.accounts, cats = m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c));
+  const res = SC.res, miss = res ? res.filter(x => !x.have) : [];
+  const list = res ? `<div class="card list">${res.map((x, i) => x.have
+    ? `<div class="item ck done"><span class="ckmark">✓</span><div class="grow"><div class="t">${esc(x.what)}</div><div class="s">${x.date ? esc(shortDay(x.date)) + ' · ' : ''}In Ipon${x.have.account !== SC.acct ? ' under ' + esc(x.have.account) : ''}</div></div><b class="num">${peso(x.amount)}</b></div>`
+    : `<div class="item ck"><input type="checkbox" data-ckon="${i}" ${x.on ? 'checked' : ''}><div class="grow"><input data-ckwhat="${i}" value="${esc(x.what)}"><div class="s">${x.date ? esc(shortDay(x.date)) : 'Date not shown, will use today'} · <select data-ckcat="${i}">${['', ...cats].map(c => `<option ${c === x.category ? 'selected' : ''} value="${esc(c)}">${c ? esc(c) : 'Pick a category'}</option>`).join('')}</select></div></div><b class="num" style="color:var(--${x.dir === 'in' ? 'good' : 'bad'})">${x.dir === 'in' ? '+' : '−'}${peso(x.amount)}</b></div>`).join('')}</div>
+    ${miss.length ? `<button class="btn" data-act="ckSave">Add ${miss.filter(x => x.on).length} missing to Ipon</button>` : `<div class="card tint c-green"><b>Nothing missing.</b> Everything in this screenshot is already in Ipon.</div>`}` : '';
+  return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>${tabs}
+  ${res ? `<div class="row" style="margin:4px 4px 10px"><b>${res.length - miss.length} already in Ipon · <span style="color:var(--bad)">${miss.length} missing</span></b><button class="chip small" data-act="ckAgain">Another</button></div>${list}` : `
+  <div class="card scanhelp"><b>Find entries you missed</b><ol>
+    <li>Open your bank or e-wallet app and go to its transaction history.</li>
+    <li>Take a screenshot. Scroll and take more if you want to go further back.</li>
+    <li>Pick the account below, then tap <b>Choose screenshots</b>.</li></ol>
+    <div class="muted" style="font-size:13px">Ipon shows what's already logged and what's missing. It reads the pictures on your phone; they're never sent or kept.</div></div>
+  <div class="label">Which account is this?</div><select id="ckAcct">${accts.map(a => `<option ${a === (SC.acct || S.lastAccount) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+  <label class="btn" style="display:block;text-align:center;margin-top:10px">${SC.busy || SC.wait ? 'Reading…' : 'Choose screenshots'}<input type="file" id="ckIn" accept="image/*" multiple hidden ${SC.busy ? 'disabled' : ''}></label>`}`;
+}
+async function ckSave(m) {
+  const res = SC.res || [], rows = [];
+  res.forEach((x, i) => { if (x.have) return; const on = $(`[data-ckon="${i}"]`); if (on && !on.checked) return;
+    rows.push({ ...x, what: ($(`[data-ckwhat="${i}"]`) || {}).value || x.what, category: ($(`[data-ckcat="${i}"]`) || {}).value || x.category }); });
+  if (!rows.length) return toast('Tick the ones to add');
+  ding();
+  for (const x of rows) await commitEntry(x.dir === 'in' ? { in: x.amount, description: x.what, category: x.category, type: 'Income', account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' }
+                                                         : { out: x.amount, description: x.what, category: x.category, account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' });
+  LS.set('checkDay', todayYmd()); gainXp(rows.length); toast('Added ' + rows.length + ' missed ' + (rows.length > 1 ? 'entries' : 'entry'));
+  SC = { kind: 'check', acct: SC.acct }; return go('today');
+}
+function checksCard(m) { // evening nudge + weekly balance check, on Today / Home
+  const out = [], hr = new Date().getHours(), b = (m.balances || []);
+  if (hr >= 19 && LS.get('checkDay', '') !== m.today && !m.partnerOnly)
+    out.push(`<div class="card ckcard"><i class="ic c-amber" aria-hidden="true">🔍</i><div class="grow"><b>Missed anything today?</b><small>Screenshot each bank app's history and Ipon finds what's not logged.</small>
+      <div class="row" style="justify-content:flex-start;gap:8px;margin-top:8px"><button class="chip small on" data-act="ckOpen">Check now</button><button class="chip small" data-act="ckDone">All logged</button></div></div></div>`);
+  const last = LS.get('balAsk', 0);
+  if (b.length && Date.now() - last > 6.5 * 864e5) {
+    const BC = window.BCK || {};
+    out.push(`<div class="card"><div class="row" style="margin-bottom:6px"><b>Weekly balance check</b><button class="chip small" data-act="balLater">Later</button></div>
+      <p class="note" style="margin:0 0 8px">Open each app. Does it show the same? A gap means something wasn't logged.</p>
+      ${b.map(x => { const cr = isCredit(x.account), want = cr ? Math.max(0, -x.balance) : x.balance, st = BC[x.account];
+        return `<div class="balck">${bankMark(x.account)}<div class="grow"><b>${esc(x.account)}</b><small>${cr ? 'You owe' : 'Ipon says'} ${peso(want)}</small>
+          ${st === 'diff' ? `<div class="row" style="gap:6px;margin-top:6px"><input data-bcreal="${esc(x.account)}" inputmode="decimal" placeholder="${cr ? 'What you owe in the app' : 'What the app shows'}"></div>
+            <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-bclog="${esc(x.account)}">Log the gap</button><button class="chip small" data-bcfix="${esc(x.account)}">Just fix the balance</button></div>` : ''}</div>
+          ${st === 'ok' ? '<span class="ckmark">✓</span>' : st === 'diff' ? '' : `<div class="bcbtn"><button class="chip small" data-bcok="${esc(x.account)}">Same</button><button class="chip small" data-bcdiff="${esc(x.account)}">Different</button></div>`}</div>`; }).join('')}
+      ${b.every(x => BC[x.account] === 'ok') ? '<button class="btn" data-act="balDone">Done</button>' : ''}</div>`);
+  }
+  return out.join('');
+}
+function balGap(m, a, log) {
+  const x = (m.balances || []).find(y => y.account === a), el = $(`[data-bcreal="${CSS.escape(a)}"]`); if (!x || !el) return;
+  const raw = +el.value.replace(/[₱,\s]/g, ''); if (!isFinite(raw) || el.value.trim() === '') return toast('Type what the app shows');
+  const real = isCredit(a) ? -raw : raw, gap = Math.round((x.balance - real) * 100) / 100;
+  if (Math.abs(gap) < 0.01) { window.BCK[a] = 'ok'; return render(true); }
+  if (log) commitEntry(gap > 0 ? { out: gap, description: 'Not logged (balance check)', category: 'Other', account: a, note: 'Balance check gap' }
+                               : { in: -gap, description: 'Not logged (balance check)', type: 'Income', category: '', account: a, note: 'Balance check gap' });
+  else setBal(a, real);
+  window.BCK[a] = 'ok'; toast(log ? (gap > 0 ? peso(gap) + ' logged as spending' : peso(-gap) + ' logged as money in') : 'Balance fixed'); render(true);
+}
+window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
@@ -1398,6 +1483,8 @@ function bind(m) {
     const t = e.target;
     if (t.id === 'sLimit' && route === 'settings') { readProfile(m); return toast('Daily limit saved'); }
     if (t.id === 'shotIn' && t.files && t.files[0]) return fromShot(m, t.files[0]);
+    if (t.id === 'ckIn' && t.files && t.files.length) return fromCheck(m, [...t.files]);
+    if (t.id === 'ckAcct') { SC.acct = t.value; return; }
     if (!t.dataset || !t.dataset.f || !F) return;
     F[t.dataset.f] = t.value; F.what = $('#what') ? $('#what').value : F.what;
     if (t.dataset.f === 'type' && (WHO_TYPES.indexOf(t.value) < 0 || t.value === 'Transfer')) F.who = '';
@@ -1433,6 +1520,10 @@ function bind(m) {
     if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
     if (t.dataset.iv) { IV = t.dataset.iv; IW = 0; return render(true); }
     if (t.dataset.iw) { IW = Math.max(0, IW + +t.dataset.iw); return render(true); }
+    if (t.dataset.bcok) { window.BCK[t.dataset.bcok] = 'ok'; return render(true); }
+    if (t.dataset.bcdiff) { window.BCK[t.dataset.bcdiff] = 'diff'; return render(true); }
+    if (t.dataset.bclog) return balGap(m, t.dataset.bclog, true);
+    if (t.dataset.bcfix) return balGap(m, t.dataset.bcfix, false);
     if (t.dataset.look) { S.look = t.dataset.look; saveSettings(); applyLook(); toast(NEW() ? 'New look on' : 'Classic look on'); return render(true); }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
@@ -1455,6 +1546,12 @@ function bind(m) {
       await commitEntry({ out: amt, description: $('#srWhat').value.trim(), category: $('[data-scat="r"]').value, account: S.lastAccount, note: 'Scanned receipt' });
       toast('Saved ' + peso(amt)); SC = { kind: 'receipt', text: '', res: null }; gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
     }
+    if (act === 'ckSave') return ckSave(m);
+    if (act === 'ckAgain') { SC = { kind: 'check', acct: SC.acct }; return render(); }
+    if (act === 'ckOpen') { SC = { kind: 'check', acct: S.lastAccount }; return go('scan'); }
+    if (act === 'ckDone') { LS.set('checkDay', m.today); toast('Nice, all logged'); return render(true); }
+    if (act === 'balLater') { LS.set('balAsk', Date.now() - 5.5 * 864e5); return render(true); }
+    if (act === 'balDone') { LS.set('balAsk', Date.now()); window.BCK = {}; toast('Balances checked'); return render(true); }
     if (act === 'scanSaveList') {
       scanKeep(); const rows = SC.res.filter(x => +x.amount > 0); if (!rows.length) return;
       ding(); S.lastAccount = $('#srAcct').value; saveSettings();
@@ -1702,5 +1799,6 @@ if ('serviceWorker' in navigator) {
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
 if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
 applyLook();
+if (location.hash === '#check') { SC = { kind: 'check', acct: S.lastAccount }; location.hash = '#scan'; }
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
 render(); sync(); lookForRecords(); touchSafe();
