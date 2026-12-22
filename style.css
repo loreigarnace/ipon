@@ -299,3 +299,4 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .balck .bank { margin: 0; width: 34px; height: 34px; border-radius: 10px; flex: none; }
 .balck .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; } .balck small { color: var(--soft); font-size: 13px; }
 .balck input { padding: 8px 10px; font-size: 15px; } .bcbtn { display: flex; gap: 6px; flex: none; }
+.cimg { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; } .cat i:has(.cimg), .dot:has(.cimg) { overflow: hidden; padding: 0; }

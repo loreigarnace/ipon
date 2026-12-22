@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.20.0';
+const VERSION = '1.20.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -586,7 +586,7 @@ const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own lo
   [/bpi/i, '#b3171f', '#fff', 'BPI', 13], [/bdo/i, '#0a2f8f', '#ffd400', 'BDO', 13], [/union/i, '#f47a20', '#fff', 'UB', 13],
   [/seabank/i, '#ff5a1f', '#fff', 'Sea', 12], [/cimb/i, '#7a0019', '#fff', 'CIMB', 10.5], [/tonik/i, '#6b2bd9', '#fff', 'tonik', 10.5]];
 function bankMark(name) {
-  const logo = [[/rcbc/i, 'rcbc'], [/atome/i, 'atome'], [/maya/i, 'maya'], [/gotyme/i, 'gotyme'], [/mari/i, 'mari']].find(l => l[0].test(name));
+  const logo = [[/rcbc/i, 'rcbc'], [/atome/i, 'atome'], [/maya/i, 'maya'], [/gotyme/i, 'gotyme'], [/mari/i, 'mari'], [/gcash/i, 'gcash']].find(l => l[0].test(name));
   if (logo) return `<img class="bank" src="banks/${logo[1]}.png" alt="">`;
   if (/cash|wallet/i.test(name)) return '<i class="bank" style="background:#1f8f4e;color:#fff;font-size:20px">💵</i>';
   const b = BANK.find(x => x[0].test(name)) || (() => { const h = [...name].reduce((t, c) => t + c.charCodeAt(0), 0) % 6, C = ['#3f6fd8', '#d8573f', '#2f9e6a', '#9a5bd8', '#d89a2f', '#2f8fa8'][h]; return [0, C, '#fff', name.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase(), 13]; })();
@@ -602,7 +602,7 @@ function accountsNL(m) {
 }
 function catGridNL(m, cats, cur) { // tap a category instead of picking from a list
   const slots = catSlots(cats.slice(0, 7));
-  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${ICON[c] || '•'}</i><span>${esc(c.split(/ & | and /)[0])}</span></button>`).join('')}</div>`;
+  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${catIcon(c, '•')}</i><span>${esc(c.split(/ & | and /)[0])}</span></button>`).join('')}</div>`;
 }
 function insightsTopNL(days, past, total, lim) {
   const ev = past.reduce((t, x) => t + x.v, 0), avg = ev / Math.max(1, past.length), over = past.filter(x => x.v > lim(x.d)).length;
@@ -637,11 +637,14 @@ function viewToday(m) {
     <div style="flex:1"><b>${esc(p.name)}</b> <span class="muted">today</span></div><div class="num">${peso(p.spent)} <span class="muted">of ${peso(p.limit)}</span></div></div>` : ''}
   ${syncLine(m)}`;
 }
+const CATIMG = [[/ai job/i, 'ai-job-income'], [/commission/i, 'commission'], [/goodwill/i, 'gift-goodwill'], [/other income/i, 'other-income'], [/salary/i, 'other-salary'], [/vex pay/i, 'vex-pay']];
+const catImg = c => { const x = c && CATIMG.find(k => k[0].test(c)); return x ? `<img class="cimg" src="cats/${x[1]}.png" alt="">` : ''; };
+const catIcon = (c, fb) => catImg(c) || ICON[c] || fb;
 const remark = r => String(r.note || '').replace(/^Bill: .+?(?: · |$)/, ''); // the app's own label on a logged bill
 let ROWS = [];
 function rowHtml(r) {
   const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1;
-  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${r.type === 'Transfer' ? '🔁' : r.type === 'Fronted' ? '🏦' : ICON[r.category] || (inA ? '⬇' : '•')}</div>
+  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${r.type === 'Transfer' ? '🔁' : r.type === 'Fronted' ? '🏦' : catIcon(r.category, inA ? '⬇' : '•')}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
     <div class="s">${esc([r.account, r.category !== (r.what || r.description) ? r.category : '', r.type !== 'Mine' ? r.type : '', r.who].filter(Boolean).join(' · '))}</div>
     ${remark(r) && remark(r) !== (r.what || r.description) ? `<div class="s note">${esc(remark(r))}</div>` : ''}</div>
@@ -1000,7 +1003,7 @@ function checksCard(m) { // evening nudge + weekly balance check, on Today / Hom
       ${b.map(x => { const cr = isCredit(x.account), want = cr ? Math.max(0, -x.balance) : x.balance, st = BC[x.account];
         return `<div class="balck">${bankMark(x.account)}<div class="grow"><b>${esc(x.account)}</b><small>${cr ? 'You owe' : 'Ipon says'} ${peso(want)}</small>
           ${st === 'diff' ? `<div class="row" style="gap:6px;margin-top:6px"><input data-bcreal="${esc(x.account)}" inputmode="decimal" placeholder="${cr ? 'What you owe in the app' : 'What the app shows'}"></div>
-            <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-bclog="${esc(x.account)}">Log the gap</button><button class="chip small" data-bcfix="${esc(x.account)}">Just fix the balance</button></div>` : ''}</div>
+            <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-bcfix="${esc(x.account)}">Fix the balance</button><button class="chip small" data-bclog="${esc(x.account)}">It's a spend I forgot</button></div>` : ''}</div>
           ${st === 'ok' ? '<span class="ckmark">✓</span>' : st === 'diff' ? '' : `<div class="bcbtn"><button class="chip small" data-bcok="${esc(x.account)}">Same</button><button class="chip small" data-bcdiff="${esc(x.account)}">Different</button></div>`}</div>`; }).join('')}
       ${b.every(x => BC[x.account] === 'ok') ? '<button class="btn" data-act="balDone">Done</button>' : ''}</div>`);
   }
@@ -1011,10 +1014,9 @@ function balGap(m, a, log) {
   const raw = +el.value.replace(/[₱,\s]/g, ''); if (!isFinite(raw) || el.value.trim() === '') return toast('Type what the app shows');
   const real = isCredit(a) ? -raw : raw, gap = Math.round((x.balance - real) * 100) / 100;
   if (Math.abs(gap) < 0.01) { window.BCK[a] = 'ok'; return render(true); }
-  if (log) commitEntry(gap > 0 ? { out: gap, description: 'Not logged (balance check)', category: 'Other', account: a, note: 'Balance check gap' }
-                               : { in: -gap, description: 'Not logged (balance check)', type: 'Income', category: '', account: a, note: 'Balance check gap' });
-  else setBal(a, real);
-  window.BCK[a] = 'ok'; toast(log ? (gap > 0 ? peso(gap) + ' logged as spending' : peso(-gap) + ' logged as money in') : 'Balance fixed'); render(true);
+  window.BCK[a] = 'ok';
+  if (log) { F = { ...newForm(m), amt: String(Math.abs(gap)), type: gap > 0 ? 'Mine' : 'Income', acct: a, cat: '', what: '', date: m.today }; toast('Pick what it was for, then Save'); return go('log'); } // she picks the category and day; never a blind spend
+  setBal(a, real); toast('Balance fixed. Nothing was logged as spending'); render(true);
 }
 window.BCK = {};
 function viewPlan(m) {
