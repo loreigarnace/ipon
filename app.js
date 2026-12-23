@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.20.3';
+const VERSION = '1.20.4';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1260,9 +1260,15 @@ function payCat(m, item, sec, from) {
   if (/company/i.test(from || '') && has(JOB)) return has(JOB);
   const hit = PAYCAT.find(p => p[0].test(item)) || PAYCAT.find(p => p[0].test(sec || '')); return hit && has(hit[1]) || has('Bills & utilities') || '';
 }
-function alreadyLogged(m, amount) { // the same amount in the last 10 days, so it isn't counted twice
+const BILLWORD = /^(bill|bills|owed|payment|monthly|card|credit|loan|utang|the|and|for|from|with)$/;
+function sameBill(r, item, cat) { // the entry names the bill, or is your own spending in the bill's category
+  const words = t => String(t || '').toLowerCase().split(/[^a-z0-9ñ]+/).filter(w => w.length > 2 && !BILLWORD.test(w));
+  const seen = words([r.what || r.description, r.note, r.who].join(' '));
+  return words(item).some(w => seen.indexOf(w) >= 0) || (r.type === 'Mine' && !!cat && r.category === cat);
+}
+function alreadyLogged(m, amount, item, cat) { // the same bill at about the same amount in the last 10 days, so it isn't counted twice
   const h = LS.get('hist', {}), all = m.todayRows.concat(...Object.keys(h).map(k => h[k].rows || []));
-  return all.find(r => +r.out > 0 && Math.abs(r.out - amount) <= amount * 0.02 && r.date >= addDays(m.today, -10) && !/^Bill: /.test(r.note || ''));
+  return all.find(r => +r.out > 0 && Math.abs(r.out - amount) <= amount * 0.02 && r.date >= addDays(m.today, -10) && !/^Bill: /.test(r.note || '') && sameBill(r, item, cat));
 }
 function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done is empty when the log itself is the tick
   const old = document.getElementById('paySheet'); if (old) old.remove();
@@ -1271,12 +1277,12 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   const accts = m.lists.accounts.filter(a => a !== card), used = (S.payAcct || {})[it.item], from = String(it.from || '').toLowerCase();
   const named = accts.filter(a => from.indexOf(a.toLowerCase()) >= 0).sort((a, b) => from.indexOf(a.toLowerCase()) - from.indexOf(b.toLowerCase()))[0];
   const acct = accts.indexOf(used) >= 0 ? used : named || (accts.indexOf(S.lastAccount) >= 0 ? S.lastAccount : accts[0] || 'Cash');
-  const cats = m.lists.categories.filter(c => !NOT_SPEND.test(c)), cat = payCat(m, it.item, it.sec, it.from), dup = alreadyLogged(m, plan);
+  const cats = m.lists.categories.filter(c => !NOT_SPEND.test(c)), cat = payCat(m, it.item, it.sec, it.from), dup = alreadyLogged(m, plan, it.item, cat);
   const days = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => addDays(m.today, -i)), dayName = (d, i) => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(d);
   const pick = (id, label, opts, cur) => `<label class="pick"><span>${label}</span><b>${esc((opts.find(o => o[0] === cur) || ['', 'Pick one'])[1])}</b><select id="${id}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'pyTitle');
   d.innerHTML = `<div class="row"><h2 id="pyTitle">${esc(it.item)}</h2><button class="chip small" data-py="x">Cancel</button></div>
-    ${dup ? `<div class="dupe">You already logged ${peso(dup.out)} from ${esc(dup.account)}, ${esc(shortDay(dup.date))}. If that was this bill, ${it.done ? 'tap “Just tick it”' : 'tap Cancel'} so it isn't counted twice.</div>` : ''}
+    ${dup ? `<div class="dupe">You already logged “${esc(remark(dup) || dup.what || dup.description || dup.category)}”, ${peso(dup.out)} from ${esc(dup.account)}, ${esc(shortDay(dup.date))}. If that was this bill, ${it.done ? 'tap “Just tick it”' : 'tap Cancel'} so it isn't counted twice.</div>` : ''}
     <label class="label" for="pyAmt">How much did you pay?</label><input id="pyAmt" class="payamt num" inputmode="decimal" value="${esc(plan || '')}" autocomplete="off">
     <div class="muted" id="pyHint">${net.off ? `${peso(it.amount)}, minus the ${peso(net.off)} ${esc(net.person)} owes you. Saving this clears both.` : ''}</div>
     <div class="picks">${pick('pyAcct', 'Paid from', accts.map(a => [a, a]), acct)}${pick('pyDate', 'When', days.map((x, i) => [x, dayName(x, i)]), m.today)}${card ? '' : pick('pyCat', 'Category', [['', 'Pick one']].concat(cats.concat(cat && cats.indexOf(cat) < 0 ? [cat] : []).map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])), cat)}</div>
