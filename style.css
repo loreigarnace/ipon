@@ -308,3 +308,22 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .facepick.on { border-color: var(--amber); }
 .faces.strip { display: flex; overflow-x: auto; margin: 6px -16px 4px; padding: 0 16px; scrollbar-width: none; } .faces.strip .facepick { flex: 0 0 58px; }
 .faces.strip::-webkit-scrollbar { display: none; }
+
+/* Log: the amount stays pinned on a sheet of glass, categories turn on one wheel */
+.nl #amt { position: sticky; top: env(safe-area-inset-top); z-index: 3; margin: 0 -16px; background: color-mix(in srgb, var(--bg) 70%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.carhd { display: flex; align-items: center; justify-content: space-between; margin: 2px 4px 0; } .carhd b { font-size: 16px; font-weight: 650; } .carhd b.muted { font-weight: 600; }
+.carwrap { position: relative; margin: 0 -16px 6px; --tone: transparent; }
+.car { position: relative; z-index: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; padding: 13px calc(50% - 37px) 9px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent); mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent); }
+.car::-webkit-scrollbar { display: none; }
+.cat.c3 { flex: 0 0 74px; scroll-snap-align: center; padding: 0; will-change: transform; }
+.cat.c3 i { width: 52px; height: 52px; transform: none; background: linear-gradient(155deg, rgba(255,255,255,.95), rgba(255,255,255,.55)); box-shadow: inset 0 1px 1px #fff, inset 0 0 0 1px rgba(120,90,50,.1), inset 0 -6px 10px rgba(120,90,50,.07), 0 5px 14px rgba(80,50,20,.12); }
+.cat.c3 span { font-size: 12px; }
+.lens { position: absolute; left: 50%; top: 4px; bottom: 2px; width: 84px; margin-left: -42px; border-radius: 27px; opacity: 0; transform: scale(.9); transition: opacity .25s ease-out, transform .35s cubic-bezier(.2,.8,.2,1), background-color .3s ease-out;
+  background: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.08) 45%, rgba(255,255,255,.25)), color-mix(in srgb, var(--tone) 26%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.9), inset 0 0 0 1px color-mix(in srgb, var(--tone) 45%, transparent), 0 8px 22px color-mix(in srgb, var(--tone) 22%, transparent); }
+.carwrap.has .lens { opacity: 1; transform: none; }
+.picks.three { grid-template-columns: repeat(3, 1fr); } .picks.three .pick { padding: 8px 22px 8px 11px; } .picks.three .pick::after { right: 10px; } .picks.three .pick b { font-size: 15px; }
+@media (prefers-color-scheme: dark) {
+  .cat.c3 i { background: linear-gradient(155deg, rgba(255,255,255,.17), rgba(255,255,255,.05)); box-shadow: inset 0 1px 1px rgba(255,255,255,.28), inset 0 0 0 1px rgba(255,255,255,.07), 0 6px 16px rgba(0,0,0,.35); }
+  .lens { background: linear-gradient(160deg, rgba(255,255,255,.2), rgba(255,255,255,.02) 45%, rgba(255,255,255,.09)), color-mix(in srgb, var(--tone) 26%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.4), inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent), 0 8px 22px color-mix(in srgb, var(--tone) 18%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) { .lens { transition: none; transform: none; } }
