@@ -170,7 +170,7 @@ input[type=date] { -webkit-appearance: none; appearance: none; min-width: 0; min
 p.note { color: var(--soft); font-size: 13px; margin: 8px 4px 14px; }
 .sect + .sect { margin-top: 20px; }
 .item .t.wrap { white-space: normal; } .check.none { border-color: transparent; }
-summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+summary, button { outline: 0; } .keys summary:focus-visible, .keys button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; } /* only when moving with a real keyboard's Tab key */
 
 /* colour = meaning (see LOOK in app.js) */
 :root { --green: #3d8a52; --red: #cf4b37; --blue: #2f74bd; --purple: #8456c4; --amber: #b87413; --pink: #c44a7f; --grey: #8a7f73; --mix: 12%;
@@ -253,7 +253,7 @@ summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); 
 .ring .rv { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .card.coming { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; }
 .card.coming .grow { flex: 1; display: flex; flex-direction: column; } .card.coming small { color: var(--soft); font-size: 13px; }
-.tdh { font-size: 13px; color: var(--soft); padding: 2px 0 6px; }
+.tdh { font-size: 13px; color: var(--soft); padding: 14px 0 8px; }
 .badges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 2px; }
 .bdg { display: flex; flex-direction: column; align-items: center; min-width: 0; }
 .bdg svg { width: 74px; height: 86px; overflow: visible; }
@@ -313,15 +313,13 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .nl #amt { position: sticky; top: env(safe-area-inset-top); z-index: 3; margin: 0 -16px; }
 .nl #amt.stuck { background: color-mix(in srgb, var(--bg) 72%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 .carhd { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 0 4px; } .carhd b { font-size: 15px; font-weight: 650; } .carhd b.muted { font-weight: 600; } .carhd .chip.small { padding: 5px 11px; font-size: 13.5px; }
-.carwrap { position: relative; margin: 0 -16px 8px; }
-.car { position: relative; z-index: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; padding: 14px calc(50% - 40px) 10px; }
-.car::-webkit-scrollbar { display: none; }
-.cat.c3 { flex: 0 0 80px; scroll-snap-align: center; padding: 0; gap: 6px; }
-.cat.c3 i { width: 48px; height: 48px; font-size: 24px; transform: none; transition: none; will-change: transform; background: linear-gradient(155deg, #fff, rgba(255,255,255,.7)); box-shadow: inset 0 0 0 1px rgba(120,90,50,.08), 0 4px 12px rgba(80,50,20,.1); }
-.cat.c3 span { font-size: 12px; line-height: 16px; max-width: 74px; }
-.lens { position: absolute; left: 50%; top: 6px; bottom: 3px; width: 80px; margin-left: -40px; border-radius: 24px; opacity: 0; transform: scale(.92); transition: opacity .2s ease-out, transform .35s cubic-bezier(.2,.8,.2,1);
-  background: linear-gradient(165deg, rgba(255,255,255,.75), rgba(255,255,255,.1) 55%, rgba(255,255,255,.35)), color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 0 1px 1px #fff, inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 50%, transparent), 0 6px 16px color-mix(in srgb, var(--accent) 16%, transparent); }
-.carwrap.has .lens { opacity: 1; transform: none; }
+.carwrap { margin: 0 -8px 6px; }
+.car { display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; padding: 10px 0 6px; }
+.car::-webkit-scrollbar, .whos::-webkit-scrollbar { display: none; }
+.cat.c3 { flex: 0 0 20%; scroll-snap-align: start; padding: 0; gap: 6px; }
+.cat.c3 i { width: 50px; height: 50px; font-size: 24px; transform: none; transition: box-shadow .18s ease-out; box-shadow: inset 0 0 0 1px var(--line); }
+.cat.c3 span { font-size: 12px; line-height: 16px; max-width: none; overflow: visible; }
+.cat.c3.on i { box-shadow: 0 0 0 2.5px var(--accent); transform: none; } .cat.c3.on span { color: var(--ink); font-weight: 700; }
 .picks.three { grid-template-columns: repeat(3, 1fr); } .picks.three .pick { padding: 8px 22px 8px 11px; } .picks.three .pick::after { right: 10px; } .picks.three .pick b { font-size: 15px; }
 /* people */
 .whos { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; margin: 0 -16px 4px; padding: 7px 14px 5px; } .whos::-webkit-scrollbar { display: none; }
@@ -338,8 +336,8 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .nl #screen:has(.forseg) { padding-bottom: 6px; }
 .nl #screen:has(.forseg) .amount { font-size: clamp(34px, 5.2vh, 46px); line-height: 1.15; padding: 0 0 2px; }
 .nl #screen:has(.forseg) .carhd .chip.small { padding: 3px 11px; }
-.nl #screen:has(.forseg) .whos { padding: 5px 14px 3px; margin-bottom: 2px; }
-.nl #screen .car { padding-top: 11px; padding-bottom: 7px; } .nl #screen .carwrap { margin-bottom: 4px; }
+.nl #screen:has(.forseg) .whos { padding: 5px 0 3px; margin-bottom: 2px; }
+.nl #screen .car { padding-top: 11px; padding-bottom: 7px; }
 .nl #screen:has(.forseg) .picks { margin: 2px 0 6px; } .nl #screen:has(.forseg) .picks .pick { padding-top: 6px; padding-bottom: 6px; }
 .nl #screen:has(.forseg) #what { padding: 8px 12px; }
 .nl #screen:has(.forseg) .pad { margin: 5px 0; gap: 5px; } .nl #screen:has(.forseg) .pad .key { height: clamp(38px, 5.4vh, 52px); }
@@ -348,10 +346,8 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 /* "My treat" shows the switch and the categories, so the people heading steps aside */
 .nl #screen:has(.forseg):has(.backseg):has(.car) .pad .key { height: clamp(36px, 4.8vh, 50px); }
 @media (prefers-color-scheme: dark) {
-  .cat.c3 i { background: linear-gradient(155deg, rgba(255,255,255,.15), rgba(255,255,255,.05)); box-shadow: inset 0 1px 1px rgba(255,255,255,.2), inset 0 0 0 1px rgba(255,255,255,.06), 0 4px 12px rgba(0,0,0,.3); }
-  .lens { background: linear-gradient(165deg, rgba(255,255,255,.2), rgba(255,255,255,.02) 55%, rgba(255,255,255,.08)), color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.35), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 50%, transparent), 0 6px 16px rgba(0,0,0,.3); }
 }
-@media (prefers-reduced-motion: reduce) { .lens { transition: none; transform: none; } }
+
 
 /* 1.25 */
 .nl #screen .forseg { margin: 2px 0 6px; } .nl #screen .forseg button { padding: 7px; }
@@ -375,3 +371,12 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
 #paySheet.kb #psHint { min-height: 0 !important; margin: 4px 4px 6px !important; } #paySheet.kb .nameface .ic { width: 44px; height: 44px; } #paySheet.kb .notes, #paySheet.kb #psName { padding: 10px 12px; min-height: 0; }
 .nl #screen:has(.forseg):not(:has(.whos)):has(.btn.good) .pad .key { height: clamp(38px, 5.4vh, 52px); } .nl #screen:has(.forseg):not(:has(.whos)):has(.btn.good) .amount { font-size: clamp(34px, 5.6vh, 46px); padding: 0 0 4px; }
 .nl #screen:has(.backseg):has(.car) .pad { gap: 4px; }
+/* 1.26 */
+.dot.face { overflow: hidden; border-radius: 50%; } .dot.face img { width: 100%; height: 100%; object-fit: contain; display: block; } .dot.face em { font-style: normal; font-weight: 700; font-size: 16px; }
+.nl #screen .whos { margin-left: -8px; margin-right: -8px; padding-left: 0; padding-right: 0; gap: 0; scroll-snap-type: x mandatory; } .nl #screen .whos:not(.wrap) .who { flex: 0 0 20%; scroll-snap-align: start; }
+.plansay { font-size: 14px; line-height: 1.4; color: var(--soft); margin: 12px 0 0; }
+.worked { margin-top: 6px; } .worked > summary { list-style: none; cursor: pointer; padding: 10px 0 4px; color: var(--accent); font-weight: 600; font-size: 15px; } .worked > summary::-webkit-details-marker { display: none; }
+.wrow { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 15px; } .wrow span { min-width: 0; } .wrow b { font-weight: 600; white-space: nowrap; } .wrow.sub { padding: 3px 0 3px 14px; font-size: 13.5px; color: var(--soft); } .wrow.sub b { font-weight: 500; } .wrow.tot { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 10px; } .wrow.tot b, .wrow.tot span { font-weight: 700; }
+.nl #screen:has(> h1:first-child), .nl #screen:has(> .row:first-child h1) { padding-top: 26px; } /* clear of the blur iPhone draws under the clock */
+.nl #screen:has([data-act="deleteEntry"]) .btn[data-act="save"] { position: static; } .nl #screen:has([data-act="deleteEntry"]) .pad .key { height: clamp(34px, 4.7vh, 46px) !important; } .nl #screen:has([data-act="deleteEntry"]) .amount { font-size: 38px !important; padding: 0 !important; } .nl #screen:has([data-act="deleteEntry"]) h1 { font-size: 22px; }
+.nl .rings { gap: 0; margin-left: -8px; margin-right: -8px; padding-left: 0; padding-right: 0; scroll-snap-type: x mandatory; } .nl .rings .ring { flex: 0 0 20%; width: auto; scroll-snap-align: start; } .nl .rings .ring .rl { max-width: none; }
