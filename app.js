@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.25.0';
+const VERSION = '1.25.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -708,7 +708,7 @@ function askCat(m) { // every category at once
 let WHOX = 0;
 function whoStrip(m, isIn) { // "For me" unless you say otherwise; the people only show when it is for someone else
   const isP = WHO_TYPES.indexOf(F.type) >= 0, ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)); if (isP && F.who && ppl.indexOf(F.who) < 0) ppl.unshift(F.who);
-  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button><button data-for="them" class="${isP ? 'on' : ''}">${isIn ? 'Someone paid me back' : 'For someone else'}</button></div>`;
+  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button><button data-for="them" class="${isP ? 'on' : ''}">${isIn ? 'Paid me back' : 'For someone else'}</button></div>`;
   if (!isP) return seg;
   return seg + `<div class="whos" id="whos">${ppl.map(p => `<button class="who ${F.who === p ? 'on' : ''}" data-who="${esc(p)}" aria-pressed="${F.who === p}"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span></button>`).join('')}<button class="who" data-act="newPerson"><i class="plus">＋</i><span>Add</span></button></div>`;
 }
