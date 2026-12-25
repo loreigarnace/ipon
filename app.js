@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.20.4';
+const VERSION = '1.21.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -204,8 +204,9 @@ async function baseModel() {
     const balances = Object.keys(bal).map(a => ({ account: a, balance: bal[a] }));
     const dueQ = queue.filter(x => x.kind === 'due').map(x => x.body), bills = base.bills && dueQ.length ? { ...base.bills, dueSoon: (base.bills.dueSoon || []).map(x => { const q = dueQ.filter(y => y.item === x.item).pop(); return q ? { ...x, amount: q.amount } : x; }) } : base.bills;
     const payables = base.payables ? applyPay(base.payables, queue.filter(x => x.kind === 'pay').map(x => x.body)) : null;
-    return { today, limit, limitOn: limitFn(budget, limit), budget, payables, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted: base.fronted, bills,
-             lists: base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, partner: base.partner,
+    const ppl = queue.filter(x => x.kind === 'person').map(x => x.body), fronted = base.fronted ? withPeople(base.fronted, ppl, pendingLogs) : base.fronted;
+    return { today, limit, limitOn: limitFn(budget, limit), budget, payables, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted, bills,
+             lists: addNames(base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, ppl), partner: base.partner,
              updated: c && c.now, waiting: queue.length, ...mood(days, today, limitFn(budget, limit), quiet) };
   }
   const tx = await dbAll('tx');
@@ -224,6 +225,13 @@ async function baseModel() {
   return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, S.budget), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
            fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx,
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
+}
+function addNames(l, ppl) { const people = l.people.slice(); ppl.forEach(p => { if (people.indexOf(p.name) < 0) people.push(p.name); }); return { ...l, people }; }
+function withPeople(f, ppl, logs) {
+  const list = (f.owesYou || []).map(x => ({ ...x, items: x.items && x.items.slice() })), of = n => list.find(x => x.person === n);
+  ppl.forEach(p => { const x = of(p.name); if (x) { x.owes = r2(x.owes + p.amount); x.opening = r2((x.opening || 0) + p.amount); } else list.push({ person: p.name, owes: p.amount, opening: p.amount, note: p.note, since: '', items: [] }); });
+  logs.forEach(l => { const x = of(l.who), a = l.type === 'Fronted' ? l.out : l.type === 'Payback' ? -l.in : 0; if (!x || !a) return; x.owes = r2(x.owes + a); if (x.items) x.items.unshift({ date: l.date, what: l.what, note: l.note, amount: a }); });
+  return { ...f, owesYou: list };
 }
 function withFamily(l) { const t = l.types.slice(); if (t.indexOf('Family') < 0) t.splice(1, 0, 'Family'); return { ...l, types: t }; }
 function myGlimpse(m) { return { today: m.today, limit: m.limitOn(m.today), spent: (m.days[m.today] || {}).mine || 0, month: m.month.byCategory, family: m.month.family, mood: m.mood }; }
@@ -1314,7 +1322,7 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
 // (a charge that is partly paid shows what is left of it).
 function oweLeft(x) {
   const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
-  const charges = (x.opening > 0 ? [{ date: x.since, what: 'Owed on ' + shortDay(x.since), note: x.note, amount: x.opening, opening: true }] : [])
+  const charges = (x.opening > 0 ? [{ date: x.since, what: 'Owed from before', note: x.note, amount: x.opening, opening: true }] : [])
     .concat(x.items.slice().reverse().filter(i => i.amount > 0).sort(byDate)); // items come newest first; same-day ones keep the sheet's order
   let paid = x.items.filter(i => i.amount < 0).reduce((t, i) => t - i.amount, 0);
   return charges.map(c => { const use = Math.min(paid, c.amount); paid -= use; return { ...c, left: Math.round((c.amount - use) * 100) / 100 }; }).filter(c => c.left > 0.004);
@@ -1328,6 +1336,36 @@ function oweBreakdown(x, off) {
     + (Math.abs(sum - x.owes) > 1 ? `<div class="muted" style="font-size:13px;padding-top:6px">Some entries are older or typed in the sheet by hand, so they are not listed here.</div>` : '')
     + (off ? `<div class="muted" style="font-size:13px;padding-top:6px">Already taken off what you owe ${esc(x.person)} in To pay.</div>` : '');
 }
+function askPerson(m) { // a new name for the list, or more for someone already on it
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const names = m.lists.people.concat((m.fronted && m.fronted.owesYou || []).map(x => x.person)), known = n => names.find(x => x.toLowerCase() === n.toLowerCase());
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  d.innerHTML = `<div class="row"><h2 id="psTitle">Who owes you?</h2><button class="chip small" data-ps="x">Cancel</button></div>
+    <label class="label" for="psName">Name</label><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby">
+    <label class="label" for="psAmt">How much do they owe you?</label><input id="psAmt" class="payamt num" inputmode="decimal" autocomplete="off" placeholder="0">
+    <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 8px" aria-live="polite"></div>
+    <label class="pick"><span>Take it out of an account?</span><b>No, my balances are already right</b><select id="psAcct"><option value="">No, my balances are already right</option>${m.lists.accounts.map(a => `<option value="${esc(a)}">Yes, from ${esc(a)}</option>`).join('')}</select></label>
+    <textarea id="psNote" class="notes" rows="1" maxlength="100" placeholder="What for (optional)" style="margin-top:8px"></textarea>
+    <button class="btn" data-ps="save">Add</button>`;
+  const close = () => { d.close(); d.remove(); }, hint = t => { $('#psHint', d).textContent = t; };
+  const clean = () => $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), amtOf = () => r2(+$('#psAmt', d).value.replace(/[₱,\s]/g, ''));
+  d.onchange = e => { if (e.target.tagName === 'SELECT') e.target.parentNode.querySelector('b').textContent = e.target.selectedOptions[0].textContent; };
+  d.oninput = () => { const k = known(clean()), x = k && (m.fronted && m.fronted.owesYou || []).find(o => o.person === k); hint(!k ? '' : x && x.owes > 0.005 ? `${k} already owes you ${peso(x.owes)}. This adds to it.` : `${k} is already a name in Ipon. This adds what they owe.`); };
+  d.onclick = async e => {
+    if (e.target === d) return close();
+    const b = e.target.closest('[data-ps]'); if (!b) return;
+    if (b.dataset.ps === 'x') return close();
+    const typed = clean(), amount = amtOf(), note = $('#psNote', d).value.trim(), account = $('#psAcct', d).value, name = known(typed) || typed;
+    if (!name || /^(total|person)$/i.test(name)) { hint('Type their name first.'); return $('#psName', d).focus(); }
+    if (!(amount > 0)) { hint('Type how much they owe you.'); return $('#psAmt', d).focus(); }
+    b.disabled = true; close(); ding();
+    enqueue('person', { action: 'add_person', cid: uid(), name, amount: account ? 0 : amount, note: account ? '' : note });
+    if (account) await commitEntry({ date: m.today, account, description: 'Paid for ' + name, out: amount, category: 'Loan or fronted', type: 'Fronted', who: name, note });
+    toast(`Added. ${name} owes you ${peso(amount)}${known(typed) ? ' more' : ''}`); render(true);
+  };
+  document.body.appendChild(d); d.showModal(); $('#psName', d).focus();
+  const vv = window.visualViewport; if (vv) { const fit = () => { if (d.isConnected) d.style.marginBottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'; else { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); } }; vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
+}
 function viewOwed(m) {
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
   const offOf = x => (m.bills && m.bills.dueSoon || []).some(d => !dueDone(m, d) && netDue(m, d).person === x.person);
@@ -1337,6 +1375,7 @@ function viewOwed(m) {
   if (BT === 'pay') return top + viewPay(m);
   return top + `
   <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', '🙋'])).join('') : list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  ${m.local ? '' : `<button class="btn ghost" data-act="addPerson" style="margin-bottom:12px">Add someone who owes you</button>`}
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
@@ -1622,6 +1661,7 @@ function bind(m) {
       const item = $('#pItem').value.trim(), amount = +$('#pAmt').value || 0; if (!item) return;
       await dbPut('plan', { id: uid(), item, amount, section: $('#pSec').value.trim() || 'Plan', paid: false, made: Date.now() }); return render(true);
     }
+    if (act === 'addPerson') return askPerson(m);
     if (act === 'addOwed') {
       const kind = sc.querySelector('[data-owekind].on').dataset.owekind, name = $('#oName').value.trim(), amount = +$('#oAmt').value || 0, note = $('#oNote').value.trim(); if (!name) return;
       await dbPut(kind, kind === 'owed' ? { id: uid(), person: name, owes: amount, note } : { id: uid(), item: name, amount, due: note }); return render(true);
