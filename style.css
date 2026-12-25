@@ -300,3 +300,11 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .balck .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; } .balck small { color: var(--soft); font-size: 13px; }
 .balck input { padding: 8px 10px; font-size: 15px; } .bcbtn { display: flex; gap: 6px; flex: none; }
 .cimg { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; } .cat i:has(.cimg), .dot:has(.cimg) { overflow: hidden; padding: 0; }
+
+/* people avatars */
+.ic.face { overflow: hidden; cursor: pointer; } .ic.face img, .facepick img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.faces { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 14px 0 4px; }
+.facepick { aspect-ratio: 1; min-width: 0; padding: 4px; border: 2px solid transparent; border-radius: 16px; background: var(--card); }
+.facepick.on { border-color: var(--amber); }
+.faces.strip { display: flex; overflow-x: auto; margin: 6px -16px 4px; padding: 0 16px; scrollbar-width: none; } .faces.strip .facepick { flex: 0 0 58px; }
+.faces.strip::-webkit-scrollbar { display: none; }

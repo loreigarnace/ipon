@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.21.0';
+const VERSION = '1.22.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -395,7 +395,27 @@ let route = 'today', OPEN = {}; // which folded rows are open
 const LOOK = { accts: ['green', '👛'], spent: ['blue', '📊'], fam: ['pink', '🏠'], savings: ['green', '🔒'], dates: ['blue', '📅'], bal: ['green', '👛'], profile: ['purple', '🙂'], sheet: ['green', '📄'], remind: ['amber', '🔔'], partner: ['pink', '💛'], lists: ['blue', '🏷'], addplan: ['purple', '➕'], holds: ['purple', '🧮'] };
 const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
 const secLook = n => /coming in/i.test(n) ? ['green', '⬇'] : /dog|pet/i.test(n) ? ['amber', '🐶'] : /due|bill/i.test(n) ? ['red', '🧾'] : /everyday/i.test(n) ? ['blue', '☕'] : ['purple', '🎁'];
-const icon = l => l ? `<i class="ic c-${l[0]}" aria-hidden="true">${l[1]}</i>` : '';
+const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>` : '';
+// Avatars: a name -> picture number, kept on this phone only.
+const FACES = Array.from({ length: 26 }, (_, i) => String(i + 1).padStart(2, '0'));
+const faceImg = n => FACES.indexOf(n) >= 0 ? `<img src="faces/${n}.webp" alt="">` : '🙋';
+const faceOf = name => (S.avatars || {})[String(name).toLowerCase()] || '';
+const faceIcon = name => icon(['green', faceImg(faceOf(name)), name]);
+const faceGrid = cur => FACES.map((n, i) => `<button type="button" class="facepick${n === cur ? ' on' : ''}" data-fp="${n}" aria-label="Avatar ${i + 1}" aria-pressed="${n === cur}">${faceImg(n)}</button>`).join('');
+function setFace(name, n) { const a = { ...(S.avatars || {}) }, k = name.toLowerCase(); if (n) a[k] = n; else delete a[k]; S.avatars = a; saveSettings(); }
+function askFace(name) {
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const d = document.createElement('dialog'), cur = faceOf(name); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">Avatar for ${esc(name)}</h2><button class="chip small" data-ps="x">Cancel</button></div>
+    <div class="faces">${faceGrid(cur)}</div>${cur ? '<button class="btn ghost" data-ps="none">Remove avatar</button>' : ''}`;
+  d.onclick = e => {
+    const f = e.target.closest('[data-fp]'), b = e.target.closest('[data-ps]'); if (!f && !b && e.target !== d) return;
+    d.close(); d.remove();
+    if (f) setFace(name, f.dataset.fp); else if (b && b.dataset.ps === 'none') setFace(name, ''); else return;
+    render(true);
+  };
+  document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
+}
 const fold = (id, title, val, body, small, look) => `<details class="fold" id="${id}" data-d="${id}"><summary>${icon(look || LOOK[id])}<span class="grow">${title}${small ? `<small>${small}</small>` : ''}</span>${val ? `<b class="num">${val}</b>` : ''}</summary><div class="inner">${body}</div></details>`;
 const line = (l, v, color, hue) => `<div class="mrow">${hue ? `<i class="key c-${hue}"></i>` : ''}<span>${l}</span><b class="num"${color ? ` style="color:var(--${color})"` : ''}>${v}</b></div>`;
 async function render(keepScroll) {
@@ -1346,6 +1366,7 @@ function askPerson(m) { // a new name for the list, or more for someone already 
     <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 8px" aria-live="polite"></div>
     <label class="pick"><span>Take it out of an account?</span><b>No, my balances are already right</b><select id="psAcct"><option value="">No, my balances are already right</option>${m.lists.accounts.map(a => `<option value="${esc(a)}">Yes, from ${esc(a)}</option>`).join('')}</select></label>
     <textarea id="psNote" class="notes" rows="1" maxlength="100" placeholder="What for (optional)" style="margin-top:8px"></textarea>
+    <div class="label">Avatar (optional)</div><div class="faces strip">${faceGrid('')}</div>
     <button class="btn" data-ps="save">Add</button>`;
   const close = () => { d.close(); d.remove(); }, hint = t => { $('#psHint', d).textContent = t; };
   const clean = () => $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), amtOf = () => r2(+$('#psAmt', d).value.replace(/[₱,\s]/g, ''));
@@ -1353,11 +1374,14 @@ function askPerson(m) { // a new name for the list, or more for someone already 
   d.oninput = () => { const k = known(clean()), x = k && (m.fronted && m.fronted.owesYou || []).find(o => o.person === k); hint(!k ? '' : x && x.owes > 0.005 ? `${k} already owes you ${peso(x.owes)}. This adds to it.` : `${k} is already a name in Ipon. This adds what they owe.`); };
   d.onclick = async e => {
     if (e.target === d) return close();
+    const f = e.target.closest('[data-fp]');
+    if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); return; }
     const b = e.target.closest('[data-ps]'); if (!b) return;
     if (b.dataset.ps === 'x') return close();
     const typed = clean(), amount = amtOf(), note = $('#psNote', d).value.trim(), account = $('#psAcct', d).value, name = known(typed) || typed;
     if (!name || /^(total|person)$/i.test(name)) { hint('Type their name first.'); return $('#psName', d).focus(); }
     if (!(amount > 0)) { hint('Type how much they owe you.'); return $('#psAmt', d).focus(); }
+    const fp = d.querySelector('[data-fp].on'); if (fp) setFace(name, fp.dataset.fp);
     b.disabled = true; close(); ding();
     enqueue('person', { action: 'add_person', cid: uid(), name, amount: account ? 0 : amount, note: account ? '' : note });
     if (account) await commitEntry({ date: m.today, account, description: 'Paid for ' + name, out: amount, category: 'Loan or fronted', type: 'Fronted', who: name, note });
@@ -1374,7 +1398,7 @@ function viewOwed(m) {
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', '🙋'])).join('') : list(o, x => `<div class="item"><div class="dot">🙋</div><div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)) + `<button class="chip small" data-face="${esc(x.person)}" style="margin-top:10px">${faceOf(x.person) ? 'Change avatar' : 'Choose avatar'}</button>`, '', ['green', faceImg(faceOf(x.person)), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${m.local ? '' : `<button class="btn ghost" data-act="addPerson" style="margin-bottom:12px">Add someone who owes you</button>`}
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
@@ -1539,6 +1563,7 @@ function bind(m) {
     render();
   };
   sc.onclick = async e => {
+    const fc = e.target.closest('[data-face]'); if (fc) { e.preventDefault(); return askFace(fc.dataset.face); } // preventDefault: the row must not fold open
     const t = e.target.closest('button,[data-act]'); if (!t || t.tagName === 'LABEL') return;
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
