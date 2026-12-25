@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.23.0';
+const VERSION = '1.24.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -398,9 +398,9 @@ const secLook = n => /coming in/i.test(n) ? ['green', '⬇'] : /dog|pet/i.test(n
 const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>` : '';
 // Avatars: a name -> picture number, kept on this phone only.
 const FACES = Array.from({ length: 82 }, (_, i) => String(i + 1).padStart(2, '0'));
-const faceImg = n => FACES.indexOf(n) >= 0 ? `<img src="faces/${n}.webp" alt="" loading="lazy">` : '🙋';
+const faceImg = (n, name) => FACES.indexOf(n) >= 0 ? `<img src="faces/${n}.webp" alt="" loading="lazy">` : /^others?$/i.test(name || '') ? '👥' : `<em>${esc((name || '?').trim().charAt(0).toUpperCase())}</em>`;
 const faceOf = name => (S.avatars || {})[String(name).toLowerCase()] || '';
-const faceIcon = name => icon(['green', faceImg(faceOf(name)), name]);
+const faceIcon = name => icon(['green', faceImg(faceOf(name), name), name]);
 const faceGrid = cur => FACES.map((n, i) => `<button type="button" class="facepick${n === cur ? ' on' : ''}" data-fp="${n}" aria-label="Avatar ${i + 1}" aria-pressed="${n === cur}">${faceImg(n)}</button>`).join('');
 function setFace(name, n) { const a = { ...(S.avatars || {}) }, k = name.toLowerCase(); if (n) a[k] = n; else delete a[k]; S.avatars = a; saveSettings(); }
 function askFace(name) {
@@ -631,7 +631,7 @@ function accountsNL(m) {
 }
 function catGridNL(m, cats, cur) { // tap a category instead of picking from a list
   const slots = catSlots(cats.slice(0, 7));
-  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${catIcon(c, '•')}</i><span>${esc(c.split(/ & | and /)[0])}</span></button>`).join('')}</div>`;
+  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>`;
 }
 function insightsTopNL(days, past, total, lim) {
   const ev = past.reduce((t, x) => t + x.v, 0), avg = ev / Math.max(1, past.length), over = past.filter(x => x.v > lim(x.d)).length;
@@ -701,23 +701,23 @@ function inCats(m) {
 }
 const TYPE_LABEL = { Mine: 'Mine', Family: 'Family', Fronted: 'I paid for someone', 'One-off': 'One-off (big, rare)', Transfer: 'Moved between my accounts', Income: 'I earned it', Payback: 'Someone paid me back' };
 // The category wheel: one swipeable row, so the amount and keypad stay on screen however many categories there are.
-const CW = 74, shortCat = c => c.split(/ & | and /)[0];
-const catTone = (cats, c) => c ? sv(catSlots(cats.slice(0, 7))[c] || SLOT[c] || 0) : 'transparent';
+const CW = 80, shortCat = c => /^gov/i.test(c) ? "Gov't" : /^subscr/i.test(c) ? 'Subs' : c.split(/ & | and | ?\/ ?/)[0];
 function catWheel(cats, cur, title) {
   return `<div class="carhd"><b id="carName" class="${cur ? '' : 'muted'}" data-none="${title}">${esc(cur || title)}</b><button class="chip small" data-act="allCats">See all</button></div>
-  <div class="carwrap ${cur ? 'has' : ''}" id="carwrap" style="--tone:${catTone(cats, cur)}"><i class="lens" aria-hidden="true"></i>
+  <div class="carwrap ${cur ? 'has' : ''}" id="carwrap"><i class="lens" aria-hidden="true"></i>
   <div class="car" id="car">${cats.map(c => `<button class="cat c3 ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}" aria-label="${esc(c)}" aria-pressed="${c === cur}"><i>${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div></div>`;
 }
 let CAR = null;
 function bindCar() {
+  const wh = $('#whos'); if (wh) { wh.scrollLeft = WHOX; const on = wh.querySelector('.on'); if (on) { const l = on.offsetLeft - wh.offsetLeft; if (l < wh.scrollLeft || l + on.offsetWidth > wh.scrollLeft + wh.clientWidth) wh.scrollLeft = l - wh.clientWidth / 2 + 34; } }
   const el = $('#car'); CAR = null; if (!el) return;
   const items = [...el.children], cats = items.map(b => b.dataset.setcat), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let raf = 0, anim = 0, settle = 0, user = false, touching = false;
   const paint = () => { raf = 0; const x = el.scrollLeft / CW; items.forEach((b, i) => {
     const d = i - x, a = Math.min(Math.abs(d), 3), near = F.cat || user ? Math.max(0, 1 - a) : 0; // nothing stands out until you pick
-    b.style.transform = calm ? '' : `perspective(560px) translateX(${(-d * 3).toFixed(1)}px) translateZ(${(-a * 34).toFixed(1)}px) rotateY(${(Math.max(-3, Math.min(3, d)) * -17).toFixed(1)}deg) scale(${(1 + near * .16).toFixed(3)})`;
-    b.style.opacity = (1 - a * .14).toFixed(2); }); };
-  const mark = c => { F.cat = c; if (!raf) raf = requestAnimationFrame(paint); const n = $('#carName'), w = $('#carwrap'); n.textContent = c || n.dataset.none; n.classList.toggle('muted', !c); w.classList.toggle('has', !!c); w.style.setProperty('--tone', catTone(cats, c));
+    b.firstChild.style.transform = calm ? '' : `perspective(400px) rotateY(${(Math.max(-3, Math.min(3, d)) * -11).toFixed(1)}deg) scale(${(1 - a * .1 + near * .1).toFixed(3)})`; // only the disc turns, so the words stay sharp
+    b.style.opacity = (1 - a * .16).toFixed(2); }); };
+  const mark = c => { F.cat = c; if (!raf) raf = requestAnimationFrame(paint); const n = $('#carName'), w = $('#carwrap'); n.textContent = c || n.dataset.none; n.classList.toggle('muted', !c); w.classList.toggle('has', !!c);
     items.forEach((b, i) => { const on = cats[i] === c; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); };
   const stop = () => { if (anim) { cancelAnimationFrame(anim); anim = 0; el.style.scrollSnapType = ''; } };
   const glide = i => { stop(); user = false; const from = el.scrollLeft, dist = i * CW - from; if (calm || Math.abs(dist) < 1) { el.scrollLeft = i * CW; return; }
@@ -743,26 +743,41 @@ function askCat(m) { // every category at once
   d.onclick = e => { const c = e.target.closest('[data-setcat]'); if (!c && !e.target.closest('[data-ps]') && e.target !== d) return; d.close(); d.remove(); if (c && CAR) CAR.pick(c.dataset.setcat); };
   document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
 }
+// Who it is for (or who paid you): the person is picked first, then whether they owe it back.
+let WHOX = 0;
+function whoStrip(m, isIn) {
+  const isP = WHO_TYPES.indexOf(F.type) >= 0, ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)); if (isP && F.who && ppl.indexOf(F.who) < 0) ppl.unshift(F.who);
+  const one = (v, on, pic, name) => `<button class="who ${on ? 'on' : ''}" data-who="${esc(v)}" aria-pressed="${on}"><i>${pic}</i><span>${esc(name)}</span></button>`;
+  return `<div class="carhd"><b class="muted">${isIn ? 'Who paid you?' : 'Who is it for?'}</b><button class="chip small" data-act="newPerson">＋ Add person</button></div>
+  <div class="whos" id="whos">${one('', !isP, isIn ? '💼' : '🙂', isIn ? 'Income' : 'Me')}${ppl.map(p => one(p, isP && F.who === p, faceImg(faceOf(p), p), p)).join('')}</div>`;
+}
+function whoPanel(m, isIn) { // says plainly what the entry does to what they owe
+  if (WHO_TYPES.indexOf(F.type) < 0) return '';
+  const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === F.who), n = esc(F.who), owes = x && x.owes > 0.005 ? x.owes : 0;
+  const seg = isIn ? '' : `<div class="seg backseg"><button data-back="Fronted" class="${F.type === 'Fronted' ? 'on' : ''}">They'll pay me back</button><button data-back="Family" class="${F.type === 'Family' ? 'on' : ''}">My treat</button></div>`;
+  const say = F.type === 'Family' ? '' : !F.who ? 'Tap who it was above.' : isIn ? (owes ? `${n} owes you <b>${peso(owes)}</b>. This comes off it.` : `${n} doesn't owe you anything right now.`) : owes ? `${n} already owes you <b>${peso(owes)}</b>. This adds to it.` : `This goes on what ${n} owes you.`;
+  return seg + (say ? `<p class="whosay">${say}</p>` : '');
+}
 function viewLog(m) {
   F = F || newForm(m);
   const isIn = IN_TYPES.indexOf(F.type) >= 0, isMove = F.type === 'Transfer';
-  const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => t !== 'Transfer' && (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
+  const types = (m.lists.types.length ? m.lists.types : DEFAULT_LISTS.types).filter(t => t !== 'Transfer' && (!NEW() || WHO_TYPES.indexOf(t) < 0) && (IN_TYPES.indexOf(t) >= 0) === isIn).sort((a, b) => (b === 'Income') - (a === 'Income'));
   const cats = isIn ? inCats(m) : usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat');
   const accts = usageSort(m.lists.accounts, 'acct');
   const ed = F.edit;
   const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(m.today, -i));
   if (days.indexOf(F.date) < 0) days.push(F.date);
-  if (F.type && types.indexOf(F.type) < 0) types.push(F.type);
+  if (F.type && types.indexOf(F.type) < 0 && !(NEW() && WHO_TYPES.indexOf(F.type) >= 0)) types.push(F.type);
   if (F.cat && cats.indexOf(F.cat) < 0) cats.unshift(F.cat);
   if (F.acct && accts.indexOf(F.acct) < 0) accts.unshift(F.acct);
   const dayName = (d, i) => d === m.today ? 'Today' : d === addDays(m.today, -1) ? 'Yesterday' : niceDate(d);
   const pick = (field, label, opts, cur, shown) => `<label class="pick"><span>${label}</span><b class="${cur ? '' : 'muted'}">${esc(shown || cur || 'Pick one')}</b>
     <select data-f="${field}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
-  const tiles = isMove ? [] : [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
+  const tiles = isMove || (NEW() && (types.length < 2 || WHO_TYPES.indexOf(F.type) >= 0)) ? [] : [pick('type', 'Type', types.map(t => [t, TYPE_LABEL[t] || t]), F.type, TYPE_LABEL[F.type] || F.type)];
   const catOn = F.type !== 'Transfer' && F.type !== 'Payback' && F.type !== 'Fronted', grid = NEW() && catOn ? catWheel(cats, F.cat, isIn ? 'What for?' : 'What was it?') : '';
   if (catOn && !NEW())
     tiles.push(pick('cat', isIn ? 'What for' : 'What was it', [['', 'Pick one'], ...cats.map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])], F.cat, F.cat && (ICON[F.cat] ? ICON[F.cat] + ' ' : '') + F.cat));
-  if (WHO_TYPES.indexOf(F.type) >= 0)
+  if (WHO_TYPES.indexOf(F.type) >= 0 && !NEW())
     tiles.push(pick('who', F.type === 'Payback' ? 'Who paid you' : F.type === 'Family' ? 'For who' : 'Who', [['', 'Pick one'], ...m.lists.people.map(p => [p, p])], F.who));
   tiles.push(pick('acct', isIn ? 'Into' : F.type === 'Transfer' ? 'From' : 'Paid from', accts.map(a => [a, a]), F.acct));
   if (F.type === 'Transfer') tiles.push(pick('who', 'To', [['', 'Pick one'], ...accts.filter(a => a !== F.acct).map(a => [a, a + (isCredit(a) ? ' (paying it off)' : '')])], F.who));
@@ -771,7 +786,7 @@ function viewLog(m) {
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
   ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
-  ${grid}<div class="picks${NEW() && tiles.length === 3 ? ' three' : ''}">${tiles.join('')}</div>
+  ${NEW() && !isMove ? whoStrip(m, isIn) + whoPanel(m, isIn) : ''}${grid}<div class="picks${NEW() && tiles.length === 3 ? ' three' : ''}">${tiles.join('')}</div>
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
@@ -1094,7 +1109,7 @@ window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
-  const top = NEW() ? `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}<div class="card list">${spentFold(m)}${fam}</div>` : `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
+  const top = NEW() ? `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${owesCard(m)}<div class="card list">${spentFold(m)}${fam}</div>` : `<h1>Money</h1>${m.outlook ? outlookCard(m) : everydayCard(m)}<div class="card list">${accountsFold(m)}${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -1400,6 +1415,34 @@ function oweBreakdown(x, off) {
     + (Math.abs(sum - x.owes) > 1 ? `<div class="muted" style="font-size:13px;padding-top:6px">Some entries are older or typed in the sheet by hand, so they are not listed here.</div>` : '')
     + (off ? `<div class="muted" style="font-size:13px;padding-top:6px">Already taken off what you owe ${esc(x.person)} in To pay.</div>` : '');
 }
+function newPerson(m, done) { // just a name and a face, from the Log screen
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  d.innerHTML = `<div class="row"><h2 id="psTitle">Add a person</h2><button class="chip small" data-ps="x">Cancel</button></div>
+    <label class="label" for="psName">Name</label><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby">
+    <div class="label">Avatar (optional)</div><div class="faces strip">${faceGrid('')}</div>
+    <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 0" aria-live="polite"></div><button class="btn" data-ps="save">Add</button>`;
+  d.onclick = async e => {
+    const f = e.target.closest('[data-fp]'), b = e.target.closest('[data-ps]');
+    if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); return; }
+    if (e.target === d || (b && b.dataset.ps === 'x')) { d.close(); d.remove(); return; }
+    if (!b) return;
+    const typed = $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), have = m.lists.people.find(x => x.toLowerCase() === typed.toLowerCase()), name = have || typed;
+    if (!name || /^(total|person)$/i.test(name)) { $('#psHint', d).textContent = 'Type their name first.'; return $('#psName', d).focus(); }
+    const fp = d.querySelector('[data-fp].on'); if (fp) setFace(name, fp.dataset.fp);
+    d.close(); d.remove();
+    if (!have) { if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount: 0, note: '' }); else { S.lists = { ...S.lists, people: S.lists.people.concat(name) }; saveSettings(); } }
+    toast(have ? name + ' is already on your list' : name + ' added'); done(name);
+  };
+  document.body.appendChild(d); d.showModal(); $('#psName', d).focus();
+  const vv = window.visualViewport; if (vv) { const fit = () => { if (d.isConnected) d.style.marginBottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px'; else { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); } }; vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); }
+}
+function owesCard(m) { // Money: everyone who owes you, with the add button in plain sight
+  if (m.local) return '';
+  const o = (m.fronted && m.fronted.owesYou || []).filter(x => x.owes > 0.005);
+  return `<div class="card owes"><div class="carhd"><b>Who owes you</b><button class="chip small" data-act="addPerson">＋ Add person</button></div>
+  ${o.length ? `<div class="whos">${o.map(x => `<button class="who" data-owes="${esc(x.person)}"><i>${faceImg(faceOf(x.person), x.person)}</i><span>${esc(x.person)}</span><b class="num">${peso0(x.owes)}</b></button>`).join('')}</div>` : '<p class="muted" style="margin:8px 4px 2px;font-size:14px">Nobody right now.</p>'}</div>`;
+}
 function askPerson(m) { // a new name for the list, or more for someone already on it
   const old = document.getElementById('paySheet'); if (old) old.remove();
   const names = m.lists.people.concat((m.fronted && m.fronted.owesYou || []).map(x => x.person)), known = n => names.find(x => x.toLowerCase() === n.toLowerCase());
@@ -1442,7 +1485,7 @@ function viewOwed(m) {
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)) + `<button class="chip small" data-face="${esc(x.person)}" style="margin-top:10px">${faceOf(x.person) ? 'Change avatar' : 'Choose avatar'}</button>`, '', ['green', faceImg(faceOf(x.person)), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <h2>Who owes you</h2><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)) + `<button class="chip small" data-face="${esc(x.person)}" style="margin-top:10px">${faceOf(x.person) ? 'Change avatar' : 'Choose avatar'}</button>`, '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${m.local ? '' : `<button class="btn ghost" data-act="addPerson" style="margin-bottom:12px">Add someone who owes you</button>`}
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
@@ -1589,6 +1632,7 @@ function renderWelcome() {
 }
 
 // ---------------- actions ----------------
+window.addEventListener('scroll', () => { const a = document.getElementById('amt'); if (a) a.classList.toggle('stuck', a.getBoundingClientRect().top <= (parseFloat(getComputedStyle(a).top) || 0) + .5); }, { passive: true }); // glass only once things slide under it
 function bind(m) {
   const sc = $('#screen');
   sc.oninput = e => { const t = e.target; // name and family budget save as you type
@@ -1612,6 +1656,13 @@ function bind(m) {
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
+    if (t.dataset.who !== undefined || t.dataset.back) {
+      const inn = IN_TYPES.indexOf(F.type) >= 0, kept = LS.get('whoType', {}); F.what = $('#what') ? $('#what').value : F.what; WHOX = $('#whos').scrollLeft;
+      if (t.dataset.back) { F.type = t.dataset.back; if (F.who) { kept[F.who] = F.type; LS.set('whoType', kept); } }
+      else { F.who = t.dataset.who; F.type = inn ? (F.who ? 'Payback' : 'Income') : F.who ? kept[F.who] || 'Fronted' : 'Mine'; }
+      return render();
+    }
+    if (t.dataset.owes !== undefined) { BT = 'owed'; return go('owed'); }
     if (t.dataset.setcat !== undefined && CAR && CAR.cats.indexOf(t.dataset.setcat) >= 0) return CAR.pick(t.dataset.setcat);
     if (t.dataset.setcat !== undefined) { F.cat = t.dataset.setcat; F.what = $('#what') ? $('#what').value : F.what; return render(); }
     if (t.dataset.dir) { const dir = t.dataset.dir, now = F.type === 'Transfer' ? 'move' : IN_TYPES.indexOf(F.type) >= 0 ? 'in' : 'out'; if (now !== dir) { F.type = { in: 'Income', move: 'Transfer', out: 'Mine' }[dir]; F.cat = ''; F.who = ''; } F.what = $('#what').value; return render(); }
@@ -1731,6 +1782,7 @@ function bind(m) {
       const item = $('#pItem').value.trim(), amount = +$('#pAmt').value || 0; if (!item) return;
       await dbPut('plan', { id: uid(), item, amount, section: $('#pSec').value.trim() || 'Plan', paid: false, made: Date.now() }); return render(true);
     }
+    if (act === 'newPerson') return newPerson(m, name => { if (route !== 'log' || !F) return; const inn = IN_TYPES.indexOf(F.type) >= 0; F.what = $('#what') ? $('#what').value : F.what; F.who = name; F.type = inn ? 'Payback' : 'Fronted'; WHOX = 1e5; render(); });
     if (act === 'allCats') return CAR && askCat(m);
     if (act === 'addPerson') return askPerson(m);
     if (act === 'addOwed') {

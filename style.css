@@ -309,21 +309,47 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .faces.strip { display: flex; overflow-x: auto; margin: 6px -16px 4px; padding: 0 16px; scrollbar-width: none; } .faces.strip .facepick { flex: 0 0 58px; }
 .faces.strip::-webkit-scrollbar { display: none; }
 
-/* Log: the amount stays pinned on a sheet of glass, categories turn on one wheel */
-.nl #amt { position: sticky; top: env(safe-area-inset-top); z-index: 3; margin: 0 -16px; background: color-mix(in srgb, var(--bg) 70%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
-.carhd { display: flex; align-items: center; justify-content: space-between; margin: 2px 4px 0; } .carhd b { font-size: 16px; font-weight: 650; } .carhd b.muted { font-weight: 600; }
-.carwrap { position: relative; margin: 0 -16px 6px; --tone: transparent; }
-.car { position: relative; z-index: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; padding: 13px calc(50% - 37px) 9px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent); mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent); }
+/* Log: the amount stays pinned (glass once things slide under it), categories turn on one wheel */
+.nl #amt { position: sticky; top: env(safe-area-inset-top); z-index: 3; margin: 0 -16px; }
+.nl #amt.stuck { background: color-mix(in srgb, var(--bg) 72%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.carhd { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 0 4px; } .carhd b { font-size: 15px; font-weight: 650; } .carhd b.muted { font-weight: 600; } .carhd .chip.small { padding: 5px 11px; font-size: 13.5px; }
+.carwrap { position: relative; margin: 0 -16px 8px; }
+.car { position: relative; z-index: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; padding: 14px calc(50% - 40px) 10px; }
 .car::-webkit-scrollbar { display: none; }
-.cat.c3 { flex: 0 0 74px; scroll-snap-align: center; padding: 0; will-change: transform; }
-.cat.c3 i { width: 52px; height: 52px; transform: none; background: linear-gradient(155deg, rgba(255,255,255,.95), rgba(255,255,255,.55)); box-shadow: inset 0 1px 1px #fff, inset 0 0 0 1px rgba(120,90,50,.1), inset 0 -6px 10px rgba(120,90,50,.07), 0 5px 14px rgba(80,50,20,.12); }
-.cat.c3 span { font-size: 12px; }
-.lens { position: absolute; left: 50%; top: 4px; bottom: 2px; width: 84px; margin-left: -42px; border-radius: 27px; opacity: 0; transform: scale(.9); transition: opacity .25s ease-out, transform .35s cubic-bezier(.2,.8,.2,1), background-color .3s ease-out;
-  background: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.08) 45%, rgba(255,255,255,.25)), color-mix(in srgb, var(--tone) 26%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.9), inset 0 0 0 1px color-mix(in srgb, var(--tone) 45%, transparent), 0 8px 22px color-mix(in srgb, var(--tone) 22%, transparent); }
+.cat.c3 { flex: 0 0 80px; scroll-snap-align: center; padding: 0; gap: 6px; }
+.cat.c3 i { width: 48px; height: 48px; font-size: 24px; transform: none; transition: none; will-change: transform; background: linear-gradient(155deg, #fff, rgba(255,255,255,.7)); box-shadow: inset 0 0 0 1px rgba(120,90,50,.08), 0 4px 12px rgba(80,50,20,.1); }
+.cat.c3 span { font-size: 12px; line-height: 16px; max-width: 74px; }
+.lens { position: absolute; left: 50%; top: 6px; bottom: 3px; width: 80px; margin-left: -40px; border-radius: 24px; opacity: 0; transform: scale(.92); transition: opacity .2s ease-out, transform .35s cubic-bezier(.2,.8,.2,1);
+  background: linear-gradient(165deg, rgba(255,255,255,.75), rgba(255,255,255,.1) 55%, rgba(255,255,255,.35)), color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 0 1px 1px #fff, inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 50%, transparent), 0 6px 16px color-mix(in srgb, var(--accent) 16%, transparent); }
 .carwrap.has .lens { opacity: 1; transform: none; }
 .picks.three { grid-template-columns: repeat(3, 1fr); } .picks.three .pick { padding: 8px 22px 8px 11px; } .picks.three .pick::after { right: 10px; } .picks.three .pick b { font-size: 15px; }
+/* people */
+.whos { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; margin: 0 -16px 4px; padding: 7px 14px 5px; } .whos::-webkit-scrollbar { display: none; }
+.who { flex: 0 0 64px; min-width: 0; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.who i { width: 46px; height: 46px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; font-style: normal; font-size: 23px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.who i img { width: 100%; height: 100%; object-fit: contain; } .who em, .ic.face em { font-style: normal; font-weight: 700; font-size: 18px; color: var(--soft); } .ic.face em { color: inherit; font-size: 16px; }
+.who span { font-size: 12px; line-height: 16px; max-width: 62px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who.on i { background: var(--accent-soft); box-shadow: 0 0 0 2.5px var(--accent); } .who.on span { color: var(--ink); font-weight: 650; }
+.who b { font-size: 13px; line-height: 16px; margin-top: -3px; } .who:active i { transform: scale(.95); }
+.owes { padding: 12px 14px 8px; } .owes .whos { margin: 2px -14px 0; padding: 7px 12px 5px; } .owes .who { flex-basis: 72px; } .owes .who i { background: var(--bg); } .owes .carhd b:first-child { font-size: 16px; }
+.whosay { margin: 2px 6px 12px; font-size: 14px; color: var(--soft); text-align: center; } .whosay b { color: var(--ink); }
+.nl .carhd + .whos + .seg { margin: 4px 0 8px; } .nl .key { touch-action: manipulation; } .card.linkrow { padding: 10px 16px; }
+/* the whole Log screen has to fit above the tabs, or Save hides the last row of keys */
+.nl #screen:has(.whos .who[data-who]) { padding-bottom: 6px; }
+.nl #screen:has(.whos .who[data-who]) .amount { font-size: clamp(34px, 5.2vh, 46px); line-height: 1.15; padding: 0 0 2px; }
+.nl #screen:has(.whos .who[data-who]) .carhd .chip.small { padding: 3px 11px; }
+.nl #screen:has(.whos .who[data-who]) .whos { padding: 5px 14px 3px; margin-bottom: 2px; }
+.nl #screen .car { padding-top: 11px; padding-bottom: 7px; } .nl #screen .carwrap { margin-bottom: 4px; }
+.nl #screen:has(.whos .who[data-who]) .picks { margin: 2px 0 6px; } .nl #screen:has(.whos .who[data-who]) .picks .pick { padding-top: 6px; padding-bottom: 6px; }
+.nl #screen:has(.whos .who[data-who]) #what { padding: 8px 12px; }
+.nl #screen:has(.whos .who[data-who]) .pad { margin: 5px 0; gap: 5px; } .nl #screen:has(.whos .who[data-who]) .pad .key { height: clamp(38px, 5.4vh, 52px); }
+.nl #screen:has(.whos .who[data-who]) .btn[data-act="save"] { margin-top: 6px; padding-top: 12px; padding-bottom: 12px; }
+.nl #screen .backseg { margin: 2px 0 6px; } .nl #screen .backseg button { padding: 6px; }
+/* "My treat" shows the switch and the categories, so the people heading steps aside */
+.nl #screen:has(.whos .who[data-who]):has(.backseg):has(.car) .pad .key { height: clamp(36px, 4.8vh, 50px); }
+.nl #screen:has(.backseg):has(.car) .carhd:has([data-act="newPerson"]) { display: none; }
 @media (prefers-color-scheme: dark) {
-  .cat.c3 i { background: linear-gradient(155deg, rgba(255,255,255,.17), rgba(255,255,255,.05)); box-shadow: inset 0 1px 1px rgba(255,255,255,.28), inset 0 0 0 1px rgba(255,255,255,.07), 0 6px 16px rgba(0,0,0,.35); }
-  .lens { background: linear-gradient(160deg, rgba(255,255,255,.2), rgba(255,255,255,.02) 45%, rgba(255,255,255,.09)), color-mix(in srgb, var(--tone) 26%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.4), inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent), 0 8px 22px color-mix(in srgb, var(--tone) 18%, transparent); }
+  .cat.c3 i { background: linear-gradient(155deg, rgba(255,255,255,.15), rgba(255,255,255,.05)); box-shadow: inset 0 1px 1px rgba(255,255,255,.2), inset 0 0 0 1px rgba(255,255,255,.06), 0 4px 12px rgba(0,0,0,.3); }
+  .lens { background: linear-gradient(165deg, rgba(255,255,255,.2), rgba(255,255,255,.02) 55%, rgba(255,255,255,.08)), color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 0 1px 1px rgba(255,255,255,.35), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 50%, transparent), 0 6px 16px rgba(0,0,0,.3); }
 }
 @media (prefers-reduced-motion: reduce) { .lens { transition: none; transform: none; } }
