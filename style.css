@@ -380,3 +380,5 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
 .nl #screen:has(> h1:first-child), .nl #screen:has(> .row:first-child h1) { padding-top: 26px; } /* clear of the blur iPhone draws under the clock */
 .nl #screen:has([data-act="deleteEntry"]) .btn[data-act="save"] { position: static; } .nl #screen:has([data-act="deleteEntry"]) .pad .key { height: clamp(34px, 4.7vh, 46px) !important; } .nl #screen:has([data-act="deleteEntry"]) .amount { font-size: 38px !important; padding: 0 !important; } .nl #screen:has([data-act="deleteEntry"]) h1 { font-size: 22px; }
 .nl .rings { gap: 0; margin-left: -8px; margin-right: -8px; padding-left: 0; padding-right: 0; scroll-snap-type: x mandatory; } .nl .rings .ring { flex: 0 0 20%; width: auto; scroll-snap-align: start; } .nl .rings .ring .rl { max-width: none; }
+
+/* 1.27 */ .fixes { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }

@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.26.0';
+const VERSION = '1.27.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -146,6 +146,13 @@ function addTotal(t, r, today) {
 }
 // Budget dates can cross months, and some days (a trip) can have their own limit.
 const limitFn = (b, limit) => d => { const x = (b && b.days || []).find(y => d >= y.from && d <= y.to); return x ? x.limit : limit; };
+// Once the budget dates pass, the same dates carry on in the next month, so the number never quietly disappears.
+function rollBudget(b, today) {
+  if (!b || !b.to || b.to >= today) return b;
+  const step = (d, n) => { const k = addMonth(d.slice(0, 7), n), last = daysIn(k + '-01'), dd = +d.slice(8); return k + '-' + String(dd === daysIn(d) ? last : Math.min(dd, last)).padStart(2, '0'); };
+  let n = 1; while (step(b.to, n) < today && n < 600) n++;
+  return { ...b, from: step(b.from, n), to: step(b.to, n), plus: 0, days: (b.days || []).filter(x => x.to >= today) };
+}
 const live = (b, today) => b && b.from <= today && b.to >= today;
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1;
 function totalsOf(all, today, b) {
@@ -160,7 +167,7 @@ const daysIn = ymd => new Date(Date.UTC(+ymd.slice(0, 4), +ymd.slice(5, 7), 0)).
 
 // ---------------- the model every screen draws from ----------------
 async function model() {
-  const m = await baseModel(), o = outlook(m); m.outlook = o;
+  const m = await baseModel(); m.budget = rollBudget(m.budget, m.today); const o = outlook(m); m.outlook = o;
   if (!o) return m;
   // With savings set, the daily limit is worked out from what is really left, not typed.
   const set = m.limitOn; m.limitOn = d => d < m.today || !o.tight && m.budget.days.some(x => d >= x.from && d <= x.to) ? set(d) : o.perDay;
@@ -222,7 +229,7 @@ async function baseModel() {
   const limit = S.limit || 1000;
   const sums = acctSums(tx), bal = S.bal || {};
   const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
-  return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, S.budget), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
+  return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, rollBudget(S.budget, today)), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
            fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx,
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
 }
@@ -546,14 +553,18 @@ function ringsRow(m) {
     return `<button class="ring" data-go-in="insights"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="var(--card)" stroke="var(--line)" stroke-width="4"/><circle cx="28" cy="28" r="24" fill="none" stroke="${sv(slots[c] || 0)}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${f.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 28 28)"/></svg>
       <span class="re">${ICON[c] || (c === 'Family' ? '🏠' : '•')}</span><span class="rl">${esc(shortCat(c))}</span><span class="rv">${kfmt(by[c])}</span></button>`; }).join('')}</div>`;
 }
+const leftLabel = o => o.left >= 0 ? 'Left to spend until ' + esc(shortDay(o.end)) : o.allowed < 0 ? 'Your savings are more than what you have by' : 'Bills are more than you have by';
+// Anyone can put a wrong number right from here, without asking for help.
+const fixRow = () => `<div class="fixes"><button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button><button class="chip small" data-go-in="settings" data-to="savings">Some of it isn't mine</button><button class="chip small" data-go-in="settings" data-to="savings">Change savings</button><button class="chip small" data-go-in="owed">Fix a bill</button></div>`;
 function workedOut(m, o) { // the sum behind the big number, line by line
   const co = m.budget.co || [], own = m.balances.filter(x => !isCredit(x.account) && co.indexOf(x.account) < 0 && Math.abs(x.balance) > 0.004).map(x => x.account);
   const row = (l, v, c) => `<div class="wrow ${c || ''}"><span>${l}</span><b class="num">${v}</b></div>`, names = o.plans.map(p => esc(p[0]) + ' ' + peso0(p[1])).join(' and ');
   return `${o.plans.length ? `<p class="plansay">${o.tight ? `Your plans (${names}) come out of this too.${o.left >= 0 ? ` They need ${peso0(o.planT - o.free)} more than you have left.` : ''}` : `${names} already set aside from the daily amount.`}</p>` : ''}
+  ${o.left < 0 ? `<p class="plansay">This compares what's in your accounts with your savings and bills. It doesn't mean you overspent. If something looks wrong, fix it here:</p>${fixRow()}` : ''}
   <details class="worked" data-d="worked"><summary>How I got this</summary>
-    ${row(esc(own.join(', ') || 'Your accounts'), peso(o.have))}${o.plus ? row('Money coming in', '+' + peso(o.plus)) : ''}${row('Savings, locked', '−' + peso(o.keep))}${o.hold - o.coBal > 0.004 ? row('Company money in your accounts', '−' + peso(o.hold - o.coBal)) : ''}
+    ${row(esc(own.join(', ') || 'Your accounts'), peso(o.have))}${o.plus ? row('Money coming in', '+' + peso(o.plus)) : ''}${row('Savings, locked', '−' + peso(o.keep))}${o.hold - o.coBal > 0.004 ? row('Money in there that isn\'t yours', '−' + peso(o.hold - o.coBal)) : ''}
     ${o.bills.length ? row('Bills until ' + esc(shortDay(o.end)), '−' + peso(o.billT)) + o.bills.map(l => row(esc(l[0]), peso(l[1]), 'sub')).join('') : ''}${row(o.left < 0 ? 'Not covered yet' : 'Left to spend', peso(Math.abs(o.left)), 'tot')}
-    ${o.coBal > 0 ? `<p class="note" style="margin:8px 0 0">${esc(co.join(', '))} is company money, so it isn't in here.</p>` : ''}</details>`;
+    ${o.coBal > 0 ? `<p class="note" style="margin:8px 0 0">${esc(co.join(', '))} isn't in here, because you marked it as money that isn't yours to spend.</p>` : ''}${o.left < 0 ? '' : `<p class="note" style="margin:12px 0 6px">Something looks wrong?</p>${fixRow()}`}</details>`;
 }
 function viewHome(m) {
   const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0, over = spent > lim;
@@ -567,7 +578,7 @@ function viewHome(m) {
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
   ${foundCard()}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
-    ${power !== null ? `<div class="muted">${power < 0 ? 'Bills are more than you have by' : 'Left to spend until ' + esc(shortDay(o.end))}</div>
+    ${power !== null ? `<div class="muted">${leftLabel(o)}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
     <div class="muted">${peso(lim)} a day · ${over ? peso(spent - lim) + ' over today' : peso(lim - spent) + ' left today'}</div>`
     : `<div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div><div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div><div class="muted">${peso(spent)} spent of ${peso(lim)}</div>`}
@@ -594,12 +605,12 @@ function moneyHeroNL(m) { // spending power on top, then where the rest of the m
   const ring = parts.map(p => { const len = p[0] / tot * C, d = Math.max(0.01, len - (parts.length > 1 ? 2 : 0)), s = `<circle cx="45" cy="45" r="${R}" fill="none" stroke="${p[1]}" stroke-width="12" stroke-dasharray="${d} ${C - d}" stroke-dashoffset="${-at}"/>`; at += len; return s; }).join('');
   const tile = (ic, hue, label, v, sub, act) => `<${act ? `button ${act}` : 'div'} class="mtile"><i class="ic c-${hue}" aria-hidden="true">${ic}</i><span class="ml">${label}</span><b class="num">${v}</b>${sub ? `<small>${sub}</small>` : ''}</${act ? 'button' : 'div'}>`;
   return `<div class="card hero mhero"><div class="row" style="align-items:center">
-      <div><div class="muted">${left < 0 ? 'Bills are more than you have by' : 'Left to spend until ' + esc(shortDay(o.end))}</div>
+      <div><div class="muted">${leftLabel(o)}</div>
       <div class="big num" style="color:var(--${left < 0 ? 'bad' : 'good'})">${peso0(Math.abs(left))}</div>
       <div class="muted">${o.perDay > 0 ? peso(o.perDay) + ' a day' : 'Nothing left to spend a day'}</div></div>
       <svg viewBox="0 0 90 90" class="mring" aria-hidden="true"><g transform="rotate(-90 45 45)">${ring}</g></svg></div></div>
     <div class="mtiles">${tile('🔒', 'green', 'Savings', peso0(o.keep), 'Locked')}${o.hold ? tile('🏢', 'amber', 'Company money', peso0(o.hold), 'Never counted', 'data-go-in="settings" data-to="savings"') : ''}
-      ${tile('🧾', 'red', 'Bills', peso0(set), o.bills.length + ' until ' + shortDay(o.end), 'data-go-in="owed"')}${tile('👛', 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : o.coBal ? 'Without company money' : 'All accounts')}</div>`;
+      ${tile('🧾', 'red', 'Bills', peso0(set), o.bills.length + ' until ' + shortDay(o.end), 'data-go-in="owed"')}${tile('👛', 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : o.coBal ? 'Without money that isn\'t yours' : 'All accounts')}</div>`;
 }
 const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own logo files)
   [/rcbc/i, '#0b3a8f', '#fff', 'RCBC', 11], [/maya/i, '#0d0d0d', '#2be37a', 'maya', 12], [/mari/i, '#ff6a13', '#fff', 'Mari', 11.5],
@@ -1106,7 +1117,7 @@ const loggedNow = item => LS.get('queue', []).some(q => q.kind === 'log' && q.bo
 const dueDone = (m, x) => !!x.seen || loggedNow(x.item) || !!(planRow(m, x.item) || {}).paid;
 function outlook(m) {
   const b = m.budget;
-  if (!live(b, m.today) || !(+b.keep > 0) || !(m.balances || []).length) return null;
+  if (!live(b, m.today) || !(+b.keep > 0 || b.on) || !(m.balances || []).length) return null;
   const end = b.to, endDay = +end.slice(8), cur = m.today.slice(0, 7), endMo = end.slice(0, 7), lines = [], later = [];
   const add = (n, v) => { if (v > 0.004) lines.push([n, v]); }, after = (n, v) => { if (v > 0.004) later.push([n, v]); };
   const starts = (t, a) => String(t).toLowerCase().indexOf(a.toLowerCase()) === 0;
@@ -1166,9 +1177,9 @@ function savingsCard(m) {
   const b = bdNow(m);
   return `<div class="sect"><div class="label" style="margin-top:0">My savings</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon never counts this as money you can spend.</div>
-    <div class="label">Accounts that hold only company money</div><div class="cos">${(m.balances || []).filter(x => !isCredit(x.account)).map(x => `<button class="chip ${b.co.indexOf(x.account) >= 0 ? 'on' : ''}" data-co="${esc(x.account)}" aria-pressed="${b.co.indexOf(x.account) >= 0}">${b.co.indexOf(x.account) >= 0 ? '✓ ' : ''}${esc(x.account)}</button>`).join('')}</div>
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Nothing in or out of these changes what you have left to spend.</div>
-    <div class="label">Company money mixed into my other accounts</div><input id="bdHold" inputmode="decimal" value="${esc(b.hold || '')}" placeholder="0">
+    <div class="label">Accounts with money that isn't mine</div><div class="cos">${(m.balances || []).filter(x => !isCredit(x.account)).map(x => `<button class="chip ${b.co.indexOf(x.account) >= 0 ? 'on' : ''}" data-co="${esc(x.account)}" aria-pressed="${b.co.indexOf(x.account) >= 0}">${b.co.indexOf(x.account) >= 0 ? '✓ ' : ''}${esc(x.account)}</button>`).join('')}</div>
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">For work, business or someone else's money. Nothing in or out of these changes what you have left to spend.</div>
+    <div class="label">Other people's or work money mixed into my own accounts</div><input id="bdHold" inputmode="decimal" value="${esc(b.hold || '')}" placeholder="0">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Leave at 0 if there is none.</div>
     <button class="btn" data-act="bdSave" style="margin-top:14px">Save savings</button></div>`;
 }
@@ -1195,7 +1206,7 @@ function saveBudget(m) { // sends dates, trips and the savings to keep
     ['#bdName', '#bdA', '#bdB', '#bdLim'].forEach(x => { $(x).value = ''; });
   }
   const body = { action: 'set_budget', from, to, days: bdNow(m).days, co: bdNow(m).co, keep: num('#bdKeep'), hold: num('#bdHold'), plus: num('#bdPlus') }; BD = null;
-  if (m.local) { S.budget = { from, to, days: body.days, co: body.co, keep: body.keep, hold: body.hold, plus: body.plus }; saveSettings(); } else enqueue('budget', body);
+  if (m.local) { S.budget = { from, to, days: body.days, co: body.co, keep: body.keep, hold: body.hold, plus: body.plus, on: !!(S.budget && S.budget.on) }; saveSettings(); } else enqueue('budget', body);
   return true;
 }
 // ---- bills: what you pay each month ----
@@ -1470,7 +1481,7 @@ function viewSettings(m) {
   <div class="card"><div class="muted" style="font-size:14px;margin:0 2px 2px">Tap someone to change their avatar.</div><div class="whos wrap">${m.lists.people.map(p => `<button class="who" data-face="${esc(p)}"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span></button>`).join('')}<button class="who" data-act="newPerson"><i class="plus">＋</i><span>Add</span></button></div></div>
   <h2>My money</h2>
   <div class="card list">
-  ${fold('savings', 'Savings', b && b.keep ? peso0(b.keep) : 'Not set', savingsCard(m), b && (b.co || []).length ? esc(b.co.join(', ')) + ' is company money' : b && b.hold ? 'Holding ' + peso0(b.hold) + ' of company money' : '')}
+  ${fold('savings', 'Savings', b && b.keep ? peso0(b.keep) : 'Not set', savingsCard(m), b && (b.co || []).length ? esc(b.co.join(', ')) + ' not counted as yours' : b && b.hold ? 'Holding ' + peso0(b.hold) + ' that isn\'t yours' : '')}
   ${fold('dates', 'Budget dates', b ? esc(shortDay(b.from)) + ' to ' + esc(shortDay(b.to)) : 'Not set', budgetCard(m))}
   ${fold('bal', 'Account balances', '', `${balanceInputs(m)}<p class="note">Type what's in each account now. Your entries move it from there.</p><button class="btn" data-act="saveBal">Save balances</button>`)}
   </div>
@@ -1538,22 +1549,37 @@ function saveBalances(m, quiet) {
   if (!quiet) { toast(n ? 'Balances saved' : 'Nothing changed'); render(true); }
 }
 let LOCALSUMS = {};
+let SETCO = []; // accounts picked in setup as not yours to spend
 function viewIntake(m) {
   return `<h1>Let's set you up</h1>
   <div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
   <div class="bubble">Tell me a little about you. You can change all of this later in Me.</div>
   <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Like Wei" autocomplete="given-name">
     <div class="label">How much can you spend a day?</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. Family, one-offs and bills don't count here.</div>
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. Family, one-offs and bills don't count here. If you fill in your accounts below, Ipon works this out for you.</div>
     <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
     <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div></div>
   <h2>What's in your accounts now? (optional)</h2>
-  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin-top:6px">So Ipon can show your balance. Skip any you don't want to track.</div></div>
+  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin-top:6px">Type what is in each one now. Skip any you don't want to track.</div>${m.local ? `<div class="row" style="margin-top:12px;gap:8px"><input id="ladd-accounts" placeholder="Add a bank or e-wallet" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="accounts">Add</button></div>` : ''}</div>
+  ${live(m.budget, m.today) ? '' : `<h2>What can you really spend?</h2>
+  <div class="card"><div class="label" style="margin-top:0">Which of these isn't yours to spend?</div>
+    <div class="cos">${m.lists.accounts.filter(a => !isCredit(a)).map(a => `<button class="chip ${SETCO.indexOf(a) >= 0 ? 'on' : ''}" data-setco="${esc(a)}" aria-pressed="${SETCO.indexOf(a) >= 0}">${esc(a)}</button>`).join('')}</div>
+    <div class="muted" style="font-size:13px;margin:6px 2px 0">Tap any account that only holds work, business or someone else's money. Skip this if it's all yours.</div>
+    <div class="label">Savings you don't want to touch</div><input id="sKeep" inputmode="decimal" placeholder="0">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Only what is inside the accounts above. Ipon never counts it as money you can spend.</div>
+    <div class="label">When is your next payday?</div><input type="date" id="sPay" min="${addDays(m.today, 1)}" value="${m.today.slice(0, 7)}-${daysIn(m.today)}">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon makes your money last until then.</div></div>`}
   <button class="btn" data-act="intakeDone">Start</button>`;
 }
 function finishIntake(m) {
+  const keepEl = $('#sKeep'), keep = keepEl ? num('#sKeep') : 0, to = keepEl ? $('#sPay').value : '', typed = [...document.querySelectorAll('[data-bal]')].some(x => x.value.trim() && !isCredit(x.dataset.bal));
+  if (keepEl && (typed || keep) && (!to || to < m.today || daysBetween(m.today, to) > 93)) return toast('Pick a payday in the next 3 months');
   readProfile(m); saveBalances(m, true);
+  if (keepEl && typed) {
+    const body = { action: 'set_budget', from: m.today, to, days: [], co: SETCO.filter(a => !isCredit(a)), keep, hold: 0, plus: 0 };
+    if (S.mode === 'sheet') enqueue('budget', body); else S.budget = { from: m.today, to, days: [], co: body.co, keep, hold: 0, plus: 0, on: true };
+  }
   S.profileDone = true; saveSettings(); go('today');
 }
 function pushConn() { return S.mode === 'sheet' ? S.conn : S.partnerConn; }
@@ -1661,7 +1687,7 @@ function bind(m) {
     }
     if (t.dataset.del) { await dbDel(t.dataset.del, t.dataset.id); return render(true); }
     if (t.dataset.ldel) { const k = t.dataset.ldel; S.lists = { ...S.lists, [k]: S.lists[k].filter(x => x !== t.dataset.v) }; saveSettings(); return render(true); }
-    if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
+    if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; $('#ladd-' + k).value = ''; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
     if (t.dataset.iv) { IV = t.dataset.iv; IW = 0; return render(true); }
     if (t.dataset.iw) { IW = Math.max(0, IW + +t.dataset.iw); return render(true); }
     if (t.dataset.bcok) { window.BCK[t.dataset.bcok] = 'ok'; return render(true); }
@@ -1712,7 +1738,8 @@ function bind(m) {
       ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
-    if (t.dataset.co) { const c = BD = bdNow(m), a = t.dataset.co; c.from = $('#bdFrom').value; c.to = $('#bdTo').value; c.co = c.co.indexOf(a) >= 0 ? c.co.filter(x => x !== a) : c.co.concat(a); if (saveBudget(m)) toast(c.co.indexOf(a) >= 0 ? a + ' is now company money' : a + ' counts as yours again'); return render(true); }
+    if (t.dataset.setco) { const a = t.dataset.setco, on = SETCO.indexOf(a) < 0; SETCO = on ? SETCO.concat(a) : SETCO.filter(x => x !== a); t.classList.toggle('on', on); return t.setAttribute('aria-pressed', on); }
+    if (t.dataset.co) { const c = BD = bdNow(m), a = t.dataset.co; c.from = $('#bdFrom').value; c.to = $('#bdTo').value; c.co = c.co.indexOf(a) >= 0 ? c.co.filter(x => x !== a) : c.co.concat(a); if (saveBudget(m)) toast(c.co.indexOf(a) >= 0 ? a + ' no longer counts as yours' : a + ' counts as yours again'); return render(true); }
     if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); if (saveBudget(m)) toast('Trip removed'); return render(true); }
     if (act === 'bdAdd') {
       const a = $('#bdA').value, b = $('#bdB').value, l = +String($('#bdLim').value).replace(/[₱,\s]/g, '');
