@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.27.0';
+const VERSION = '1.28.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1141,8 +1141,10 @@ function outlook(m) {
   }
   credit.forEach(c => {
     const owe = Math.max(0, -c.balance), listed = dues.filter(x => starts(x.item, c.account));
-    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x)).reduce((t, x) => t + x.amount, 0)) : owe;
-    add(c.account + (listed.length ? ' bill' : ', what you owe'), now); after(c.account + ', newer spending', owe - now);
+    const billed = (m.payables || []).filter(p => p.month && starts(p.item, c.account)); // its bill is in Bills with its own due date, so the monthly bills above already count it
+    const inBills = billed.filter(p => (p.paid || []).indexOf(p.month) < 0 && !p.seen).reduce((t, p) => t + Math.max(0, p.amount - (p.spent || 0)), 0);
+    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x)).reduce((t, x) => t + x.amount, 0)) : billed.length ? 0 : owe;
+    add(c.account + (listed.length ? ' bill' : ', what you owe'), now); after(c.account + ', newer spending', owe - now - inBills);
   });
   dues.forEach(x => {
     if (dueDone(m, x) || onCredit(x.item)) return;
@@ -1521,7 +1523,7 @@ function readProfile(m) {
 }
 // Credit accounts (Atome, cards, pay-later) hold what you owe, not money you have.
 const CREDIT_GUESS = /atome|billease|spaylater|ggives|gloan|tendopay|home ?credit|credit|card\b/i;
-function isCredit(a) { return S.credit ? S.credit.indexOf(a) >= 0 : CREDIT_GUESS.test(a); }
+function isCredit(a) { return S.credit ? S.credit.indexOf(a) >= 0 || /\bcredit\b/i.test(a) : CREDIT_GUESS.test(a); } // a card added later is named "... Credit", so it counts even when this phone saved its list before
 function balanceInputs(m) {
   const set = {}; (m.balances || []).forEach(b => { set[b.account] = b.balance; });
   const accts = m.lists.accounts.slice(); Object.keys(set).forEach(a => { if (accts.indexOf(a) < 0) accts.push(a); });
