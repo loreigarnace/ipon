@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.28.0';
+const VERSION = '1.29.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -203,10 +203,11 @@ async function baseModel() {
       addTotal(totals, r, today);
     });
     // unsent balance changes win; logs queued after one move it, logs before it were already in the typed figure
-    const bal = {}; (base.balances || []).forEach(b => { bal[b.account] = b.balance; });
+    const bal = {}, gaps = JSON.parse(JSON.stringify(base.gaps || {})); (base.balances || []).forEach(b => { bal[b.account] = b.balance; });
     queue.forEach(x => {
-      if (x.kind === 'bal') { if (x.body.clear) delete bal[x.body.account]; else bal[x.body.account] = x.body.amount; }
-      if (x.kind === 'log') { const d = acctSums([x.body]); Object.keys(d).forEach(a => { if (a in bal) bal[a] += d[a]; }); }
+      if (x.kind === 'bal') { const a = x.body.account; if (x.body.clear) { delete bal[a]; delete gaps[a]; } else { if (a in bal && base.gaps) gaps[a] = { amt: (gaps[a] ? gaps[a].amt : 0) + x.body.amount - bal[a], at: today }; bal[a] = x.body.amount; } }
+      if (x.kind === 'gap') delete gaps[x.body.account];
+      if (x.kind === 'log') { const d = acctSums([x.body]); Object.keys(d).forEach(a => { if (x.body.gap && gaps[a]) gaps[a].amt -= d[a]; else if (a in bal) bal[a] += d[a]; }); }
     });
     const balances = Object.keys(bal).map(a => ({ account: a, balance: bal[a] }));
     const dueQ = queue.filter(x => x.kind === 'due').map(x => x.body), bills = base.bills && dueQ.length ? { ...base.bills, dueSoon: (base.bills.dueSoon || []).map(x => { const q = dueQ.filter(y => y.item === x.item).pop(); return q ? { ...x, amount: q.amount } : x; }) } : base.bills;
@@ -214,7 +215,7 @@ async function baseModel() {
     const ppl = queue.filter(x => x.kind === 'person').map(x => x.body), fronted = base.fronted ? withPeople(base.fronted, ppl, pendingLogs) : base.fronted;
     return { today, limit, limitOn: limitFn(budget, limit), budget, payables, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted, bills,
              lists: addNames(base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, ppl), partner: base.partner,
-             updated: c && c.now, waiting: queue.length, ...mood(days, today, limitFn(budget, limit), quiet) };
+             updated: c && c.now, waiting: queue.length, gaps: base.gaps ? gaps : null, refused: LS.get('refused', []), ...mood(days, today, limitFn(budget, limit), quiet) };
   }
   const tx = await dbAll('tx');
   const days = dayStats(tx, addDays(today, -60), today);
@@ -230,7 +231,7 @@ async function baseModel() {
   const sums = acctSums(tx), bal = S.bal || {};
   const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
   return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, rollBudget(S.budget, today)), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
-           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx,
+           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx, gaps: S.gaps || {}, refused: [],
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
 }
 function addNames(l, ppl) { const people = l.people.slice(); ppl.forEach(p => { if (p.name && people.indexOf(p.name) < 0) people.push(p.name); }); return { ...l, people }; }
@@ -263,7 +264,10 @@ async function sync() {
         let r; try { r = await call(S.conn, item.body); } catch (e) { if (item.kind === 'budget') toast('Budget not saved yet: ' + (e.message || 'no answer from your sheet')); throw e; }
         if (item.kind === 'budget') budSent = { body: item.body, r };
         if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
-        if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { toast('Could not send: ' + (r.error || 'unknown')); }
+        if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { // never dropped: it waits on Home until it is sent again or let go
+          LS.set('refused', LS.get('refused', []).concat({ id: item.id, kind: item.kind, body: item.body, error: r.error || 'no reason given', at: todayYmd() }));
+          toast('Your sheet did not take something. It is kept on Home');
+        }
         let q = LS.get('queue', []).filter(x => x.id !== item.id);
         if (r.ok && /log|edit|del/.test(item.kind)) LS.set('logAt', Date.now());
         if (item.kind === 'log' && r.ok) { const d = acctSums([item.body]); // a balance still waiting must count entries that went ahead of it
@@ -576,7 +580,7 @@ function viewHome(m) {
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
-  ${foundCard()}${checksCard(m)}
+  ${foundCard()}${refusedCard(m)}${gapsCard(m)}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
     ${power !== null ? `<div class="muted">${leftLabel(o)}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
@@ -750,7 +754,8 @@ function viewLog(m) {
   tiles.push(pick('acct', isIn ? 'Into' : F.type === 'Transfer' ? 'From' : 'Paid from', accts.map(a => [a, a]), F.acct));
   if (F.type === 'Transfer') tiles.push(pick('who', 'To', [['', 'Pick one'], ...accts.filter(a => a !== F.acct).map(a => [a, a + (isCredit(a) ? ' (paying it off)' : '')])], F.who));
   tiles.push(pick('date', 'When', days.map((d, i) => [d, dayName(d, i)]), F.date, dayName(F.date, days.indexOf(F.date))));
-  return `${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
+  const miss = F.gap && !ed && gapList(m).find(x => x.a === F.acct);
+  return `${miss ? `<div class="bubble" style="margin-bottom:10px">${peso(Math.abs(miss.amt))} is missing from ${esc(F.acct)}. Log all of it, or change the amount and log it in parts. Your balance stays the same.</div>` : ''}${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
   ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { minimumFractionDigits: Math.min(2, (F.amt.split('.')[1] || '').length), maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
@@ -994,7 +999,7 @@ function viewScan(m) {
 // ---------------- Missed entries: screenshot check + weekly balance check ----------------
 function setBal(a, v) {
   if (S.mode === 'sheet') { const q = LS.get('queue', []); q.push({ id: uid(), kind: 'bal', body: { action: 'set_balance', account: a, amount: v } }); LS.set('queue', q); sync(); }
-  else { S.bal = S.bal || {}; S.bal[a] = v - (LOCALSUMS[a] || 0); saveSettings(); }
+  else { setLocalBal(a, v); saveSettings(); }
 }
 function matchMissed(items, logged, acct) { // each logged row can match one screenshot row: same amount, same way, within 3 days
   const used = new Set(), dd = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
@@ -1040,8 +1045,9 @@ async function ckSave(m) {
     rows.push({ ...x, what: ($(`[data-ckwhat="${i}"]`) || {}).value || x.what, category: ($(`[data-ckcat="${i}"]`) || {}).value || x.category }); });
   if (!rows.length) return toast('Tick the ones to add');
   ding();
-  for (const x of rows) await commitEntry(x.dir === 'in' ? { in: x.amount, description: x.what, category: x.category, type: 'Income', account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' }
-                                                         : { out: x.amount, description: x.what, category: x.category, account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' });
+  const og = gapList(m).find(x => x.a === SC.acct), inGap = x => !!og && (x.date || todayYmd()) <= og.at;
+  for (const x of rows) await commitEntry(x.dir === 'in' ? { gap: inGap(x), in: x.amount, description: x.what, category: x.category, type: 'Income', account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' }
+                                                         : { gap: inGap(x), out: x.amount, description: x.what, category: x.category, account: SC.acct, date: x.date || todayYmd(), note: 'Found in a screenshot' });
   LS.set('checkDay', todayYmd()); gainXp(rows.length); toast('Added ' + rows.length + ' missed ' + (rows.length > 1 ? 'entries' : 'entry'));
   SC = { kind: 'check', acct: SC.acct }; return go('today');
 }
@@ -1064,20 +1070,56 @@ function checksCard(m) { // evening nudge + weekly balance check, on Today / Hom
   }
   return out.join('');
 }
+// What is still missing after a balance was typed, and anything the sheet refused. Both stay until dealt with.
+const gapList = m => Object.keys(m.gaps || {}).map(a => ({ a, amt: r2(m.gaps[a].amt), at: m.gaps[a].at })).filter(x => Math.abs(x.amt) >= 0.01);
+function askGap(m, a, d, date) { // a late entry on an account with something missing: was it already inside the typed balance?
+  const g = gapList(m).find(x => x.a === a);
+  if (!g || !d || (d < 0) !== (g.amt < 0) || Math.abs(d) > Math.abs(g.amt) + 0.009 || date > g.at) return false;
+  return confirm(`Is this part of the ${peso(Math.abs(g.amt))} not logged yet in ${a}?\n\nOK: yes, keep my balance as it is.\nCancel: no, it's a new one.`);
+}
+function keepLocal(before, after) { S.gaps = S.gaps || {}; S.bal = S.bal || {}; Object.keys(S.gaps).forEach(a => { const d = (after[a] || 0) - (before[a] || 0); if (!d) return; S.bal[a] -= d; S.gaps[a].amt = r2(S.gaps[a].amt - d); if (Math.abs(S.gaps[a].amt) < 0.01) delete S.gaps[a]; }); saveSettings(); }
+function setLocalBal(a, v) { // phone-only mode keeps the same record as the sheet
+  S.bal = S.bal || {}; S.gaps = S.gaps || {}; const sum = LOCALSUMS[a] || 0;
+  if (a in S.bal) { const amt = r2((S.gaps[a] ? S.gaps[a].amt : 0) + v - (S.bal[a] + sum)); if (Math.abs(amt) < 0.01) delete S.gaps[a]; else S.gaps[a] = { amt, at: todayYmd() }; }
+  S.bal[a] = v - sum;
+}
+function gapsCard(m) {
+  const g = gapList(m); if (!g.length) return '';
+  return `<div class="card"><b>Not logged yet</b><p class="note" style="margin:4px 0 8px">Your balance is right, but your entries don't explain all of it. Logging these won't change your balance.</p>
+    ${g.map(x => `<div class="balck">${bankMark(x.a)}<div class="grow"><b>${esc(x.a)}</b><small>${peso(Math.abs(x.amt))} ${x.amt < 0 ? 'went out' : 'came in'}, found ${esc(shortDay(x.at))}</small>
+      <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-gaplog="${esc(x.a)}">Log it</button><button class="chip small" data-gapoff="${esc(x.a)}">Let it go</button></div></div></div>`).join('')}</div>`;
+}
+const REFUSED = { bal: 'Balance update', limit: 'Daily limit', budget: 'Budget', pay: 'Bill change', due: 'Bill amount', tick: 'Plan tick', person: 'Person', quiet: 'No-spend day', profile: 'Name or family budget', gap: 'Difference' };
+const WHY = { 'entry not found': 'That entry is no longer in your sheet.', 'need one amount': 'It needs an amount.', 'bill not found': 'That bill is no longer in your sheet.', 'person not found': 'That person is no longer in your sheet.' };
+function refusedCard(m) {
+  const l = m.refused || []; if (!l.length) return '';
+  return `<div class="card"><b>Your sheet didn't take ${l.length > 1 ? 'these' : 'this'}</b><p class="note" style="margin:4px 0 8px">Kept on this phone so nothing gets lost.</p>
+    ${l.map(x => { const b = x.body, amt = +b.out || +b.in || +b.amount || 0, name = x.kind === 'log' ? b.note || b.description : x.kind === 'edit' ? 'Edit: ' + (b.note || b.description) : x.kind === 'delete' ? 'Delete: ' + ((b.orig || {}).what || 'entry') : (REFUSED[x.kind] || 'Change') + (b.account || b.person || b.name || b.item ? ': ' + (b.account || b.person || b.name || b.item) : '');
+      return `<div class="balck"><div class="grow"><b>${esc(name)}${amt ? ' · ' + peso(amt) : ''}</b><small>${esc(WHY[x.error] || 'Your sheet said: ' + x.error)}</small>
+      <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px">${x.kind === 'edit' && x.error === 'entry not found' ? `<button class="chip small on" data-refnew="${esc(x.id)}">Add as new</button>` : `<button class="chip small on" data-refagain="${esc(x.id)}">Send again</button>`}<button class="chip small" data-refoff="${esc(x.id)}">Remove</button></div></div></div>`; }).join('')}</div>`;
+}
+function refusedDo(id, how) {
+  const l = LS.get('refused', []), x = l.find(y => y.id === id); if (!x) return;
+  if (how === 'off' && !confirm('Remove this for good? It was never saved to your sheet.')) return;
+  LS.set('refused', l.filter(y => y.id !== id));
+  if (how === 'again') enqueue(x.kind, x.body);
+  if (how === 'new') { const { row, id: old, orig, ...entry } = x.body; enqueue('log', { ...entry, action: 'log', cid: uid() }); }
+  render(true);
+}
 function balGap(m, a, log) {
   const x = (m.balances || []).find(y => y.account === a), el = $(`[data-bcreal="${CSS.escape(a)}"]`); if (!x || !el) return;
   const raw = +el.value.replace(/[₱,\s]/g, ''); if (!isFinite(raw) || el.value.trim() === '') return toast('Type what the app shows');
   const real = isCredit(a) ? -raw : raw, gap = Math.round((x.balance - real) * 100) / 100;
   if (Math.abs(gap) < 0.01) { window.BCK[a] = 'ok'; return render(true); }
   window.BCK[a] = 'ok';
-  if (log) { F = { ...newForm(m), amt: String(Math.abs(gap)), type: gap > 0 ? 'Mine' : 'Income', acct: a, cat: '', what: '', date: m.today }; toast('Pick what it was for, then Save'); return go('log'); } // she picks the category and day; never a blind spend
-  setBal(a, real); toast('Balance fixed. Nothing was logged as spending'); render(true);
+  if (log) { F = { ...newForm(m), amt: String(Math.abs(gap)), type: gap > 0 ? 'Mine' : 'Income', acct: a, cat: '', what: '', date: m.today, gap: false }; toast('Pick what it was for, then Save'); return go('log'); } // she picks the category and day; never a blind spend
+  setBal(a, real); toast('Balance fixed. ' + peso(Math.abs(gap)) + ' is listed as not logged yet'); render(true);
 }
 window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
-  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', '💡'])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
+  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', '💡'])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -1542,9 +1584,8 @@ function saveBalances(m, quiet) {
     if (S.mode === 'sheet') {
       const q = LS.get('queue', []); q.push({ id: uid(), kind: 'bal', body: clear ? { action: 'set_balance', account: a, clear: true } : { action: 'set_balance', account: a, amount: v } }); LS.set('queue', q);
     } else {
-      S.bal = S.bal || {};
-      if (clear) delete S.bal[a];
-      else S.bal[a] = v - (LOCALSUMS[a] || 0);
+      if (clear) { S.bal = S.bal || {}; delete S.bal[a]; if (S.gaps) delete S.gaps[a]; }
+      else setLocalBal(a, v);
     }
   });
   saveSettings();
@@ -1692,6 +1733,11 @@ function bind(m) {
     if (t.dataset.ladd) { const k = t.dataset.ladd, v = $('#ladd-' + k).value.trim(); if (!v) return; $('#ladd-' + k).value = ''; if (S.lists[k].indexOf(v) < 0) S.lists = { ...S.lists, [k]: [...S.lists[k], v] }; saveSettings(); toast('Added ' + v); return render(true); }
     if (t.dataset.iv) { IV = t.dataset.iv; IW = 0; return render(true); }
     if (t.dataset.iw) { IW = Math.max(0, IW + +t.dataset.iw); return render(true); }
+    if (t.dataset.gaplog) { const g = gapList(m).find(x => x.a === t.dataset.gaplog); if (!g) return; F = { ...newForm(m), amt: String(Math.abs(g.amt)), type: g.amt < 0 ? 'Mine' : 'Income', acct: g.a, gap: true }; return go('log'); }
+    if (t.dataset.gapoff) { const a = t.dataset.gapoff; if (!confirm('Stop asking about this? It will never be counted as spending.')) return; if (m.local) { delete S.gaps[a]; saveSettings(); } else enqueue('gap', { action: 'gap_clear', account: a }); return render(true); }
+    if (t.dataset.refagain) return refusedDo(t.dataset.refagain, 'again');
+    if (t.dataset.refnew) return refusedDo(t.dataset.refnew, 'new');
+    if (t.dataset.refoff) return refusedDo(t.dataset.refoff, 'off');
     if (t.dataset.bcok) { window.BCK[t.dataset.bcok] = 'ok'; return render(true); }
     if (t.dataset.bcdiff) { window.BCK[t.dataset.bcdiff] = 'diff'; return render(true); }
     if (t.dataset.bclog) return balGap(m, t.dataset.bclog, true);
@@ -1757,7 +1803,7 @@ function bind(m) {
     }
     if (act === 'pushOn') return enablePush();
     if (act === 'syncNow') { toast('Syncing…'); return sync(); }
-    if (act === 'disconnect') { if (confirm('Disconnect this phone from your sheet? Your sheet keeps everything.')) { ['cache', 'queue'].forEach(LS.del); delete S.conn; S.mode = null; saveSettings(); render(); } return; }
+    if (act === 'disconnect') { if (confirm('Disconnect this phone from your sheet? Your sheet keeps everything.')) { ['cache', 'queue', 'refused'].forEach(LS.del); delete S.conn; S.mode = null; saveSettings(); render(); } return; }
     if (act === 'pair') return scan('partner');
     if (act === 'toSheet') return scan('owner');
     if (act === 'unpair') { delete S.partnerConn; LS.del('partnerGlimpse'); saveSettings(); return render(true); }
@@ -1824,14 +1870,15 @@ async function saveEntry(m) {
   const who = WHO_TYPES.indexOf(F.type) >= 0 || F.type === 'Transfer' ? F.who : '';
   const label = F.type === 'Transfer' ? (who ? (isCredit(who) ? 'Paid ' + who : 'Moved to ' + who) : 'Moved to another account') : F.type === 'Fronted' ? 'Paid for ' + (who || 'someone') : F.type === 'Payback' ? 'Paid back by ' + (who || 'someone') : cat;
   const entry = { date: F.date, account: F.acct, description: label || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who, note: F.what };
-  if (F.edit) return saveEdit(F.edit, entry);
+  if (F.edit) { const o = F.edit; if ((o.account || 'Cash') === entry.account && o.type !== 'Transfer' && F.type !== 'Transfer' && askGap(m, entry.account, r2((+entry.in || 0) - (+entry.out || 0) - (+o.in || 0) + (+o.out || 0)), o.date)) entry.gap = true; return saveEdit(o, entry); }
+  if (F.gap === true || F.gap === undefined && askGap(m, entry.account, (+entry.in || 0) - (+entry.out || 0), entry.date)) entry.gap = true;
   const cid = uid();
   if (S.mode === 'sheet' && F.type === 'Payback') { // paid more than what is listed: the rest was an older debt, or it would eat the next one
     const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who), over = x ? r2(amount - Math.max(0, x.owes)) : 0;
     if (over > 0.004) enqueue('person', { action: 'add_person', cid: uid(), name: who, amount: over, note: '' });
   }
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
-  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
+  else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
   if (F.type === "Mine" || !S.lastAccount) S.lastAccount = F.acct; saveSettings(); // paying for someone from Maya must not make Maya the default for your own spending
   toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : ''));
@@ -1852,11 +1899,12 @@ function patchRows(r, entry) {
     LS.set('cache', c); }
   const h = LS.get('hist', {}); Object.keys(h).forEach(k => { h[k].rows = fix(h[k].rows); h[k].at = 0; }); LS.set('hist', h);
 }
+async function putLocal({ gap, ...row }) { const before = gap ? acctSums(await dbAll('tx')) : 0; await dbPut('tx', row); if (gap) keepLocal(before, acctSums(await dbAll('tx'))); }
 async function saveEdit(r, entry) {
   if (S.mode === 'sheet') {
     enqueue('edit', { action: 'edit', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what }, ...entry });
     patchRows(r, entry);
-  } else await dbPut('tx', { ...r, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 });
+  } else await putLocal({ ...r, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 });
   const back = F.back || 'today', op = F.open; F = null; toast('Updated'); go(back); if (op) OPEN = op;
 }
 async function deleteEdit(r) {
@@ -1873,9 +1921,9 @@ function editRow(r) {
 }
 async function commitEntry(e) {
   const cid = uid();
-  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: e.in || '', out: e.in ? '' : e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}) };
+  const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: e.in || '', out: e.in ? '' : e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}), ...(e.gap ? { gap: true } : {}) };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
-  else await dbPut('tx', { id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
+  else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
 }
 async function tick(m, id, item) {
   if (m.local) { const all = await dbAll('plan'); const it = all.find(x => x.id === id); if (it) { it.paid = !it.paid; await dbPut('plan', it); } return render(true); }
