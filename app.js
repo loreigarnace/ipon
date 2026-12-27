@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.29.0';
+const VERSION = '1.30.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -227,11 +227,12 @@ async function baseModel() {
   planItems.sort((a, b) => a.made - b.made).forEach(i => { (secs[i.section || 'Plan'] = secs[i.section || 'Plan'] || []).push(i); });
   const plan = { title: 'My plan', sections: Object.keys(secs).map(name => ({ name, items: secs[name] })), summary: [] };
   const owed = await dbAll('owed'), bills = await dbAll('bills');
+  if (S.oweFrom === undefined) { S.oweFrom = tx.length ? Date.now() : 0; saveSettings(); } // phones already in use keep the debts they typed by hand; only new entries move them
   const limit = S.limit || 1000;
   const sums = acctSums(tx), bal = S.bal || {};
   const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
   return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, rollBudget(S.budget, today)), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
-           fronted: { owesYou: owed, coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx, gaps: S.gaps || {}, refused: [],
+           fronted: { owesYou: localOwes(owed, tx, S.oweFrom), coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx, gaps: S.gaps || {}, refused: [],
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
 }
 function addNames(l, ppl) { const people = l.people.slice(); ppl.forEach(p => { if (p.name && people.indexOf(p.name) < 0) people.push(p.name); }); return { ...l, people }; }
@@ -758,6 +759,7 @@ function viewLog(m) {
   return `${miss ? `<div class="bubble" style="margin-bottom:10px">${peso(Math.abs(miss.amt))} is missing from ${esc(F.acct)}. Log all of it, or change the amount and log it in parts. Your balance stays the same.</div>` : ''}${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
     <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
+  ${ed || F.gap ? '' : '<button class="unsure" data-act="guide">Not sure how to log this?</button>'}
   ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { minimumFractionDigits: Math.min(2, (F.amt.split('.')[1] || '').length), maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
   ${!isMove ? whoStrip(m, isIn) + whoPanel(m, isIn) : ''}${grid}<div class="picks${tiles.length === 3 ? ' three' : ''}">${tiles.join('')}</div>
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
@@ -1421,11 +1423,14 @@ function askOpening(x) { // what they owed before the app started counting: one 
   d.innerHTML = `<div class="row"><h2 id="psTitle">Fix ${esc(x.person)}'s older debt</h2><button class="chip small" data-ps="x">Cancel</button></div>
     <label class="label" for="psAmt">Owed before Ipon started counting</label><input id="psAmt" class="payamt num" inputmode="decimal" autocomplete="off" value="${esc(x.amount)}">
     <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 0" aria-live="polite">The full amount, before anything they paid back.</div><button class="btn" data-ps="save">Save</button>`;
-  d.onclick = e => {
+  d.onclick = async e => {
     const b = e.target.closest('[data-ps]'); if (e.target !== d && !b) return;
     if (e.target === d || b.dataset.ps === 'x') { d.close(); d.remove(); return; }
     const t = $('#psAmt', d).value.replace(/[₱,\s]/g, ''), v = r2(+t); if (t === '' || !(v >= 0)) { $('#psHint', d).textContent = 'Type a number, or 0 to clear it.'; return; }
-    d.close(); d.remove(); enqueue('person', { action: 'set_opening', person: x.person, amount: v }); toast('Updated'); render(true);
+    d.close(); d.remove();
+    if (S.mode === 'sheet') enqueue('person', { action: 'set_opening', person: x.person, amount: v });
+    else { for (const o of await dbAll('owed')) if (o.person.toLowerCase() === x.person.toLowerCase()) await dbDel('owed', o.id); if (v) await dbPut('owed', { id: uid(), person: x.person, owes: v, note: x.note || '' }); }
+    toast('Updated'); render(true);
   };
   document.body.appendChild(d); d.showModal(); $('#psAmt', d).focus(); fitSheet(d);
 }
@@ -1439,7 +1444,7 @@ function fitSheet(d) { // iPhone: the form always sits between the top of the sc
   const show = () => { const a = document.activeElement; if (!d.classList.contains('kb') || !a || a === d || !d.contains(a)) return; const x = a.getBoundingClientRect(), y = d.getBoundingClientRect(); if (x.top < y.top + 64) d.scrollTop -= y.top + 64 - x.top; else if (x.bottom > y.bottom - 84) d.scrollTop += x.bottom - y.bottom + 84; };
   vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); vv.addEventListener('resize', show); d.addEventListener('focusin', () => setTimeout(show, 50)); fit();
 }
-function newPerson(m, done) { // just a name and a face, from the Log screen
+function newPerson(m, done, left) { // just a name and a face, from the Log screen
   const old = document.getElementById('paySheet'); if (old) old.remove();
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
   d.innerHTML = `<div class="row"><h2 id="psTitle">Add a person</h2><button class="chip small" data-ps="x">Cancel</button></div>
@@ -1449,7 +1454,7 @@ function newPerson(m, done) { // just a name and a face, from the Log screen
   d.onclick = async e => {
     const f = e.target.closest('[data-fp]'), b = e.target.closest('[data-ps]');
     if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); return; }
-    if (e.target === d || (b && b.dataset.ps === 'x')) { d.close(); d.remove(); return; }
+    if (e.target === d || (b && b.dataset.ps === 'x')) { d.close(); d.remove(); if (left) left(); return; }
     if (!b) return;
     const typed = $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), have = m.lists.people.find(x => x.toLowerCase() === typed.toLowerCase()), name = have || typed;
     if (!name || /^(total|person)$/i.test(name)) { $('#psHint', d).textContent = 'Type their name first.'; return $('#psName', d).focus(); }
@@ -1458,13 +1463,158 @@ function newPerson(m, done) { // just a name and a face, from the Log screen
     if (!have) { if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount: 0, note: '' }); else { S.lists = { ...S.lists, people: S.lists.people.concat(name) }; saveSettings(); } }
     toast(have ? name + ' is already on your list' : name + ' added'); done(name);
   };
+  if (left) d.oncancel = () => setTimeout(() => { d.remove(); left(); });
   document.body.appendChild(d); d.showModal(); $('#psName', d).focus();
   fitSheet(d);
 }
+// ---- "Not sure how to log this?": pick what happened in plain words, answer one question at a time, and it becomes normal entries ----
+let G = null; // the answers so far
+const GKIND = [['split', '🧾', 'I paid, and some of it is for other people', 'A shared dinner, or something you bought for someone'], ['back', '💸', 'Someone paid me back', 'All or part of what they owe you'], ['refund', '↩️', 'I got a refund', 'A return, an exchange or a cancelled order']];
+const GSTEPS = { split: ['total', 'what', 'who', 'parts', 'back', 'sum'], back: ['who', 'amt', 'extra', 'sum'], refund: ['landed', 'for', 'amt', 'extra', 'sum'] };
+const pnum = v => { const n = +String(v === undefined || v === null ? '' : v).replace(/[₱,\s]/g, ''); return n > 0 && isFinite(n) ? r2(n) : 0; };
+function evenParts(total, n, me) { // everyone the same; the odd centavos stay with you, or with the last person
+  const c = Math.round(total * 100), k = n + (me ? 1 : 0), each = Math.floor(c / k), out = Array(n).fill(each);
+  if (!me) out[n - 1] = c - each * (n - 1);
+  return out.map(x => x / 100);
+}
+function guidePlan(g, owed) { // answers -> the entries to log, in plain words too. Adds up exactly or says why not.
+  const rows = [], say = [], base = { date: g.date, note: g.note || '' }, old = [];
+  const put = r => rows.push({ in: '', out: '', who: '', ...base, ...r });
+  if (g.k === 'split') {
+    const total = pnum(g.total), parts = g.ppl.map(p => pnum(g.part[p])), others = r2(parts.reduce((a, b) => a + b, 0)), mine = r2(total - others), what = g.note || g.cat;
+    if (!(total > 0)) return { err: 'Type the total first.' };
+    const zero = g.ppl.find((p, i) => !parts[i]); if (zero) return { err: `Type ${zero}'s part.` };
+    if (mine < -0.004) return { err: `The parts are ${peso(-mine)} more than the total.` };
+    if (!g.me && mine > 0.004) return { err: `${peso(mine)} is not given to anyone yet.` };
+    if (mine > 0.004) { put({ account: g.acct, description: g.cat, out: mine, category: g.cat, type: 'Mine' }); say.push(['Your share', mine]); }
+    g.ppl.forEach((p, i) => {
+      const how = g.how[p] || 'owes';
+      if (how === 'treat') { put({ account: g.acct, description: g.cat, out: parts[i], category: g.cat, type: 'Family', who: p }); say.push([`Your treat for ${p}`, parts[i]]); return; }
+      put({ account: g.acct, description: 'Paid for ' + p, out: parts[i], category: 'Loan or fronted', type: 'Fronted', who: p, note: what });
+      if (how === 'paid') { put({ account: g.into[p] || g.acct, description: 'Paid back by ' + p, in: parts[i], category: 'Payback', type: 'Payback', who: p, note: what }); say.push([`${p} already paid you`, parts[i]]); } else say.push([`${p} owes you`, parts[i]]);
+    });
+  } else {
+    const amt = pnum(g.amt), forMe = g.k === 'refund' && g.who === '', list = Math.max(0, r2(owed || 0)), over = forMe ? 0 : r2(amt - list), extra = over > 0.004 ? over : 0, main = r2(amt - extra), ref = g.k === 'refund';
+    if (!(amt > 0)) return { err: 'Type the amount first.' };
+    const income = (a, cat, note) => put({ account: g.acct, description: cat === 'Other income' ? 'Refund' : cat, in: a, category: cat, type: 'Income', note });
+    if (forMe) { income(amt, 'Other income', g.note || 'Refund'); say.push(['Refund for you', amt]); return done(); }
+    if (extra && !g.extra) return { over: extra, list };
+    const back = extra && g.extra === 'old' ? amt : main;
+    if (back > 0) { put({ account: g.acct, description: (ref ? 'Refund for ' : 'Paid back by ') + g.who, in: back, category: 'Payback', type: 'Payback', who: g.who }); say.push([ref ? `Refund, off what ${g.who} owes you` : `${g.who} paid you back`, back]); }
+    if (extra && g.extra === 'old') old.push({ name: g.who, amount: extra });
+    if (extra && g.extra === 'gift') { income(extra, 'Gift / goodwill', 'Extra from ' + g.who); say.push([`Gift from ${g.who}`, extra]); }
+    if (extra && g.extra === 'mine') { income(extra, 'Other income', g.note || 'Refund'); say.push(['Refund you keep', extra]); }
+    if (extra && g.extra === 'return') say.push([`Not logged, goes back to ${g.who}`, extra]);
+    say.push([`${g.who} still owes you`, r2(list + (g.extra === 'old' ? extra : 0) - back)]);
+    return done(extra && g.extra === 'return' ? { ret: extra } : {});
+  }
+  return done();
+  function done(more) { const net = {}; rows.forEach(r => { net[r.account] = r2((net[r.account] || 0) + (+r.in || 0) - (+r.out || 0)); }); return { rows, say, net, old, over: 0, ...more }; }
+}
+const gOwed = (m, who) => { const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who); return x ? x.owes : 0; };
+function gStep(m, d) { // the next question, skipping "the extra" when there is none
+  const s = GSTEPS[G.k]; let i = s.indexOf(G.step) + d;
+  if (s[i] === 'extra' && !(G.who && r2(pnum(G.amt) - Math.max(0, gOwed(m, G.who))) > 0.004)) { G.extra = ''; i += d; }
+  if (i < 0) G = { ...G, k: '', step: '' }; else G.step = s[i];
+}
+function guideBody(m) {
+  const day = i => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(addDays(m.today, -i)), days = Array.from({ length: 31 }, (x, i) => i);
+  const pick = (f, label, opts, cur) => `<label class="pick"><span>${label}</span><b>${esc((opts.find(o => o[0] === cur) || opts[0])[1])}</b><select data-gf="${f}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
+  const accts = usageSort(m.lists.accounts, 'acct').map(a => [a, a]), when = () => pick('date', 'When', days.map(i => [addDays(m.today, -i), day(i)]), G.date);
+  const money = (f, v) => `<input id="gAmt" data-gf="${f}" class="payamt num" inputmode="decimal" autocomplete="off" placeholder="0" value="${esc(v || '')}" aria-labelledby="psTitle">`;
+  const opt = (v, t, s, on) => `<button class="gopt ${on ? 'on' : ''}" data-gv="${esc(v)}"><span class="grow"><b>${t}</b>${s ? `<small>${s}</small>` : ''}</span></button>`;
+  const face = (p, on, sub) => `<button class="who ${on ? 'on' : ''}" data-gp="${esc(p)}" aria-pressed="${!!on}"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span>${sub ? `<b class="num">${sub}</b>` : ''}</button>`;
+  const plus = '<button class="who" data-gp-add="1"><i class="plus">＋</i><span>Add</span></button>', next = (t, a) => `<div class="muted" id="psHint" aria-live="polite"></div><button class="btn" data-ps="save" data-g="${a || 'next'}">${t || 'Next'}</button>`;
+  const note = ph => `<textarea data-gf="note" class="notes" rows="1" maxlength="150" placeholder="${ph}">${esc(G.note)}</textarea>`;
+  const ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)), n = esc(G.who);
+  if (!G.k) return ['What happened?', GKIND.map(k => `<button class="gopt" data-gk="${k[0]}"><i>${k[1]}</i><span class="grow"><b>${k[2]}</b><small>${k[3]}</small></span></button>`).join('') + '<p class="note" style="margin:10px 4px 0">Anything else goes on the normal Log screen.</p>'];
+  if (G.step === 'total') return ['How much did you pay in total?', money('total', G.total) + `<div class="picks" style="margin-top:10px">${pick('acct', 'Paid from', accts, G.acct)}${when()}</div>` + next()];
+  if (G.step === 'what') return ['What was it for?', `<div class="gcats">${usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat').map(c => `<button class="cat c3 ${c === G.cat ? 'on' : ''}" data-gc="${esc(c)}" aria-pressed="${c === G.cat}"><i>${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>` + note('What or where, like Dinner (optional)') + next()];
+  if (G.k === 'split' && G.step === 'who') return ['Who else was it for?', `<div class="whos wrap">${ppl.map(p => face(p, G.ppl.indexOf(p) >= 0)).join('')}${plus}</div><div class="label">Was some of it for you?</div><div class="seg"><button data-gme="1" class="${G.me ? 'on' : ''}">Yes, part is mine</button><button data-gme="" class="${G.me ? '' : 'on'}">No, all for them</button></div>` + next()];
+  if (G.step === 'parts') return ['How much was each part?', `<p class="note" style="margin:4px 2px 8px">I split ${peso(pnum(G.total))} evenly. Change any part that was different.</p>${G.ppl.map(p => `<label class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><input data-gpart="${esc(p)}" class="num" inputmode="decimal" autocomplete="off" value="${esc(G.part[p] || '')}"></label>`).join('')}<div class="gpart me" id="gRest"></div><button class="chip small" data-g="even">Split evenly again</button>` + next()];
+  if (G.step === 'back') return ['Is anyone paying you back?', G.ppl.map(p => { const h = G.how[p] || 'owes'; return `<div class="gback"><div class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><b class="num">${peso(pnum(G.part[p]))}</b></div><div class="seg">${[['owes', 'Will pay me'], ['paid', 'Already paid'], ['treat', 'My treat']].map(o => `<button data-ghow="${o[0]}" data-p="${esc(p)}" class="${h === o[0] ? 'on' : ''}">${o[1]}</button>`).join('')}</div>${h === 'paid' ? pick('into:' + esc(p), 'It went into', accts, G.into[p] || G.acct) : ''}</div>`; }).join('') + next()];
+  if (G.step === 'who') { const o = p => gOwed(m, p), l = ppl.slice().sort((a, b) => (o(b) > 0.005) - (o(a) > 0.005)); return ['Who paid you?', `<div class="whos wrap">${l.map(p => face(p, G.who === p, o(p) > 0.005 ? peso0(o(p)) : '')).join('')}${plus}</div>`]; }
+  if (G.step === 'landed') return ['Is the refund in your account already?', opt('yes', 'Yes, I have it', '', G.landed === 'yes') + opt('no', 'Not yet, still waiting', '', G.landed === 'no') + (G.landed === 'no' ? '<p class="gsay">Nothing to log yet. Leave the full amount as it is, and come back here when the money lands.</p><button class="btn" data-ps="x">Got it</button>' : '')];
+  if (G.step === 'for') return ['Who was the item for?', `<p class="note" style="margin:4px 2px 8px">If you bought it for someone who is paying you back, tap them.</p>${opt('', 'For me', 'Or something I treated someone to', G.forSet && !G.who)}<div class="whos wrap">${ppl.map(p => face(p, G.who === p, gOwed(m, p) > 0.005 ? peso0(gOwed(m, p)) : '')).join('')}</div>`];
+  if (G.step === 'amt') { const o = gOwed(m, G.who); return [G.k === 'refund' ? 'How much was refunded?' : `How much did ${n} pay?`, (G.who ? `<p class="note" style="margin:4px 2px 8px">${o > 0.005 ? `${n} owes you ${peso(o)}.` : `Nothing is listed for ${n} right now.`}</p>` : '') + money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + note('Notes (optional)') + next()]; }
+  if (G.step === 'extra') { const e = peso(r2(pnum(G.amt) - Math.max(0, gOwed(m, G.who)))); return [`What is the extra ${e}?`, `<p class="note" style="margin:4px 2px 8px">That is more than ${n} owes you.</p>` + (G.k === 'back' ? opt('return', 'A mistake, I’m sending it back', '', G.extra === 'return') + opt('old', 'An older debt I never logged', '', G.extra === 'old') + opt('gift', 'A gift, or they said keep it', '', G.extra === 'gift') : opt('return', `It’s ${n}’s, I’m giving it to them`, 'They already paid you for it', G.extra === 'return') + opt('mine', 'It’s mine to keep', '', G.extra === 'mine'))]; }
+  const p = guidePlan(G, gOwed(m, G.who)); if (p.err || !p.rows) return ['Check this', `<p class="gsay">${esc(p.err || 'Something is missing. Go back one step.')}</p>`];
+  return ['Is this right?', `<div class="card gsum">${p.say.map(s => `<div class="wrow"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}</b></div>`).join('')}</div>
+    <div class="label">Your accounts</div>${Object.keys(p.net).map(a => `<div class="wrow" style="padding:4px 4px"><span>${esc(a)}</span><b class="num">${p.net[a] < 0 ? '−' : '+'}${peso(Math.abs(p.net[a]))}</b></div>`).join('') || '<p class="note" style="margin:4px">No change.</p>'}
+    ${p.ret ? `<p class="gsay">Until you send the ${peso(p.ret)} back, your real ${esc(G.acct)} balance will be that much higher than Ipon's. After that they match.</p>` : ''}${p.rows.length ? next('Log it', 'log') : '<p class="gsay">There is nothing to log.</p><button class="btn" data-ps="x">Done</button>'}`];
+}
+async function openGuide() {
+  if (!G) return; const m = await model(), had = document.getElementById('paySheet'); if (had) had.remove();
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.className = 'guide'; d.setAttribute('aria-labelledby', 'psTitle');
+  const close = () => { G = null; if (d.open) d.close(); d.remove(); }, hint = t => { const h = $('#psHint', d); if (h) h.textContent = t; };
+  const rest = () => { const el = $('#gRest', d); if (!el) return; const left = r2(pnum(G.total) - G.ppl.reduce((t, p) => t + pnum(G.part[p]), 0)); el.innerHTML = `<i>${G.me ? '🙂' : left ? '⚠️' : '✓'}</i><span>${left < 0 ? 'Too much by' : G.me ? 'You' : left ? 'Not given to anyone' : 'Adds up'}</span><b class="num">${left || G.me ? peso(Math.abs(left)) : ''}</b>`; el.classList.toggle('bad', left < 0 || !G.me && left > 0); };
+  const draw = focus => {
+    const [t, b] = guideBody(m);
+    d.innerHTML = `<div class="row">${G.k ? '<button class="chip small" data-g="prev">‹ Back</button>' : '<span></span>'}<button class="chip small" data-ps="x">Cancel</button></div><h2 id="psTitle" tabindex="-1">${t}</h2>${b}`;
+    rest(); d.scrollTop = 0; const a = $('#gAmt', d); if (focus) (a || $('#psTitle', d)).focus({ preventScroll: true });
+  };
+  const go1 = n => { gStep(m, n); draw(true); };
+  d.oncancel = () => { G = null; setTimeout(() => d.remove()); };
+  d.oninput = e => { const t = e.target; if (t.dataset.gpart) { G.part[t.dataset.gpart] = t.value; G.touched = true; rest(); hint(''); } else if (t.dataset.gf && t.tagName !== 'SELECT') { G[t.dataset.gf] = t.value.replace(t.tagName === 'TEXTAREA' ? /\n/g : /$^/, ' '); if (t.dataset.gf === 'total') G.touched = false; if (t.dataset.gf === 'amt') G.extra = ''; hint(''); } };
+  d.onchange = e => { const t = e.target; if (t.tagName !== 'SELECT') return; const f = t.dataset.gf; if (f.indexOf('into:') === 0) G.into[f.slice(5)] = t.value; else G[f] = t.value; t.parentNode.querySelector('b').textContent = t.selectedOptions[0].textContent; };
+  d.onclick = async e => {
+    if (e.target === d) return; // a stray tap outside must not lose the answers
+    const b = e.target.closest('button'); if (!b) return; const x = b.dataset;
+    if (x.ps === 'x') return close();
+    if (x.gk) { G = { ...G, k: x.gk, step: GSTEPS[x.gk][0] }; return draw(true); }
+    if (x.gpAdd) { newPerson(m, name => { if (G.k === 'split') { if (G.ppl.indexOf(name) < 0) G.ppl.push(name); G.touched = false; } else { G.who = name; G.extra = ''; } openGuide(); }, openGuide); return; }
+    if (x.gp !== undefined) {
+      if (G.k === 'split') { const i = G.ppl.indexOf(x.gp); if (i >= 0) G.ppl.splice(i, 1); else G.ppl.push(x.gp); G.touched = false; b.classList.toggle('on', i < 0); b.setAttribute('aria-pressed', i < 0); return hint(''); }
+      const y = (m.fronted && m.fronted.owesYou || []).find(z => z.person === x.gp); G.who = x.gp; G.forSet = true; G.extra = '';
+      if (G.k === 'back') { G.amt = y && y.owes > 0.005 ? String(r2(y.owes)) : ''; const a = y && paidFrom(y); if (a && m.lists.accounts.indexOf(a) >= 0) G.acct = a; }
+      return go1(1);
+    }
+    if (x.gme !== undefined) { G.me = !!x.gme; G.touched = false; d.querySelectorAll('[data-gme]').forEach(y => y.classList.toggle('on', y === b)); return; }
+    if (x.gc) { G.cat = x.gc; d.querySelectorAll('[data-gc]').forEach(y => { y.classList.toggle('on', y === b); y.setAttribute('aria-pressed', y === b); }); return hint(''); }
+    if (x.ghow) { G.how[x.p] = x.ghow; const s = d.scrollTop; draw(); d.scrollTop = s; return; }
+    if (x.gv !== undefined) { if (G.step === 'landed') { G.landed = x.gv; return x.gv === 'yes' ? go1(1) : draw(); } if (G.step === 'for') { G.who = ''; G.forSet = true; } else G.extra = x.gv; return go1(1); }
+    if (x.g === 'prev') return go1(-1);
+    if (x.g === 'even') { G.touched = false; gEven(); return draw(); }
+    if (x.g === 'next') {
+      if (G.step === 'total' && !pnum(G.total)) return hint('Type the total first.');
+      if (G.step === 'amt' && !pnum(G.amt)) return hint('Type the amount first.');
+      if (G.step === 'what' && !G.cat) return hint('Tap what it was for.');
+      if (G.k === 'split' && G.step === 'who') { if (!G.ppl.length) return hint('Tap at least one person.'); if (!G.touched) gEven(); }
+      if (G.step === 'parts') { const p = guidePlan(G); if (p.err) return hint(p.err); }
+      return go1(1);
+    }
+    if (x.g === 'log') { if (b.disabled) return; b.disabled = true; await guideSave(m); }
+  };
+  document.body.appendChild(d); d.showModal(); draw(true); fitSheet(d);
+}
+function gEven() { const v = evenParts(pnum(G.total), G.ppl.length, G.me); G.part = {}; G.ppl.forEach((p, i) => { G.part[p] = String(v[i]); }); }
+async function guideSave(m) {
+  const g = G, p = guidePlan(g, gOwed(m, g.who)); if (!p.rows || !p.rows.length) return;
+  const mixed = a => p.rows.some(r => r.account === a && r.in) && p.rows.some(r => r.account === a && r.out), gap = {};
+  Object.keys(p.net).forEach(a => { gap[a] = !mixed(a) && askGap(m, a, p.net[a], g.date); }); // asked once for each account, not for every line
+  const listed = (m.fronted && m.fronted.owesYou || []).map(x => x.person);
+  if (S.mode === 'sheet') [...new Set(p.rows.filter(r => r.type === 'Fronted' || r.type === 'Payback').map(r => r.who))].filter(w => listed.indexOf(w) < 0).forEach(name => enqueue('person', { action: 'add_person', cid: uid(), name, amount: 0, note: '' }));
+  for (const o of p.old) await olderDebt(o.name, o.amount);
+  for (const r of p.rows) await commitEntry({ ...r, gap: gap[r.account] });
+  const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (g.k === 'split') u.cat[g.cat] = (u.cat[g.cat] || 0) + 1; u.acct[g.acct] = (u.acct[g.acct] || 0) + 1; LS.set('usage', u);
+  const d = document.getElementById('paySheet'); if (d) { d.close(); d.remove(); }
+  G = null; F = null; ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4';
+  toast('Logged' + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : '')); go('today');
+}
+async function olderDebt(name, amount) { // they paid more than what is listed: the rest was owed from before Ipon knew
+  if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount, note: '' });
+  else await dbPut('owed', { id: uid(), person: name, owes: amount, note: '' });
+}
+function localOwes(owed, tx, from) { // phone only: what was typed by hand, plus everything logged for them since Ipon started adding it up
+  const list = [], of = n => { let x = list.find(y => y.person.toLowerCase() === String(n).toLowerCase()); if (!x) list.push(x = { person: n, owes: 0, opening: 0, note: '', since: '', items: [] }); return x; };
+  owed.forEach(o => { const x = of(o.person); x.opening = r2(x.opening + (+o.owes || 0)); x.owes = r2(x.owes + (+o.owes || 0)); x.note = x.note || o.note || ''; });
+  tx.filter(r => r.who && (r.type === 'Fronted' || r.type === 'Payback') && (r.made === undefined || r.made >= (from || 0))).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : (b.made || 0) - (a.made || 0))
+    .forEach(r => { const x = of(r.who), a = r.type === 'Fronted' ? +r.out || 0 : -(+r.in || 0); x.owes = r2(x.owes + a); x.items.push({ date: r.date, what: r.what, note: r.note, amount: a, account: r.account, category: r.category, id: r.id, made: r.made }); });
+  return list;
+}
 function owesCard(m) { // Money: everyone who owes you, with the add button in plain sight
-  if (m.local) return '';
-  const o = (m.fronted && m.fronted.owesYou || []).filter(x => x.owes > 0.005);
-  return `<div class="card owes"><div class="carhd"><b>Who owes you</b><button class="chip small" data-act="addPerson">＋ Add person</button></div>
+  const o = (m.fronted && m.fronted.owesYou || []).filter(x => x.owes > 0.005); if (m.local && !o.length) return '';
+  return `<div class="card owes"><div class="carhd"><b>Who owes you</b>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Add person</button>'}</div>
   ${o.length ? `<div class="whos">${o.map(x => `<button class="who" data-owes="${esc(x.person)}"><i>${faceImg(faceOf(x.person), x.person)}</i><span>${esc(x.person)}</span><b class="num">${peso0(x.owes)}</b></button>`).join('')}</div>` : '<p class="muted" style="margin:8px 4px 2px;font-size:14px">Nobody right now.</p>'}</div>`;
 }
 function askPerson(m) { // a new name for the list, or more for someone already on it
@@ -1504,14 +1654,14 @@ function askPerson(m) { // a new name for the list, or more for someone already 
 }
 function viewOwed(m) {
   OWE = [];
-  const o = (m.fronted && m.fronted.owesYou || []).filter(x => m.local || Math.abs(x.owes) > 0.005);
+  const o = (m.fronted && m.fronted.owesYou || []).filter(x => Math.abs(x.owes) > 0.005);
   const offOf = x => (m.bills && m.bills.dueSoon || []).some(d => !dueDone(m, d) && netDue(m, d).person === x.person);
   const bills = m.bills && m.bills.dueSoon || [], coming = m.fronted && m.fronted.coming || [];
   const list = (arr, f) => arr.length ? arr.map(f).join('') : `<div class="item muted">Nothing here.</div>`;
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Add person</button>'}</div><div class="card" style="padding:4px 14px">${!m.local && o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Add person</button>'}</div><div class="card" style="padding:4px 14px">${o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
@@ -1706,7 +1856,7 @@ function bind(m) {
       backInto(m); return render();
     }
     if (t.dataset.paid) { F = { ...newForm(m), type: 'Payback', who: t.dataset.paid }; WHOX = 1e5; backInto(m); return go('log'); }
-    if (t.dataset.oi) { const x = OWE[+t.dataset.oi]; if (x.opening) return askOpening(x); return editRow(x.pending ? x : { row: x.row, id: x.id, date: x.date, account: x.account, what: x.what, note: x.note, category: x.category, type: x.type, who: x.person, in: x.amount < 0 ? -x.amount : 0, out: x.amount > 0 ? x.amount : 0 }); }
+    if (t.dataset.oi) { const x = OWE[+t.dataset.oi]; if (x.opening) return askOpening(x); return editRow(x.pending ? x : { row: x.row, id: x.id, date: x.date, account: x.account, what: x.what, note: x.note, category: x.category, type: x.type, who: x.person, made: x.made, in: x.amount < 0 ? -x.amount : 0, out: x.amount > 0 ? x.amount : 0 }); }
     if (t.dataset.owes !== undefined) { BT = 'owed'; return go('owed'); }
     if (t.dataset.setcat !== undefined && CAR && CAR.cats.indexOf(t.dataset.setcat) >= 0) return CAR.pick(t.dataset.setcat);
     if (t.dataset.setcat !== undefined) { F.cat = t.dataset.setcat; F.what = $('#what') ? $('#what').value : F.what; return render(); }
@@ -1776,6 +1926,7 @@ function bind(m) {
       toast('Added ' + rows.length + ' entries'); SC = { kind: 'list', text: '', res: null }; gainXp(rows.length); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
     }
     if (act === 'save') { if (+F.amt > 0 && !F.edit) ding(); return saveEntry(m); }
+    if (act === 'guide') { G = { k: '', step: '', total: F.amt, amt: F.amt, acct: F.acct, date: F.date, cat: '', note: $('#what') ? $('#what').value.trim() : '', ppl: [], me: true, part: {}, how: {}, into: {}, who: '', extra: '' }; return openGuide(); }
     if (act === 'edit') return editRow(ROWS[+t.dataset.i]);
     if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
     if (act === 'deleteEntry') return deleteEdit(F.edit);
@@ -1793,7 +1944,8 @@ function bind(m) {
       const a = $('#bdA').value, b = $('#bdB').value, l = +String($('#bdLim').value).replace(/[₱,\s]/g, '');
       if (!a || !b || b < a) return toast('Pick the first and last day');
       if (!(l > 0)) return toast('Type the limit a day');
-      if (!saveBudget(m)) return; // saveBudget adds the typed trip toast('Saving the trip…'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
+      if (!saveBudget(m)) return; // saveBudget adds the typed trip
+      toast('Saving the trip…'); return render(true); // saves right away: a trip left unsaved vanished when the app closed
     }
     if (act === 'bdSave') { if (saveBudget(m)) { toast('Saved'); return render(true); } return; }
     if (act === 'saveSettings') { readProfile(m); toast('Saved'); return render(true); }
@@ -1873,9 +2025,9 @@ async function saveEntry(m) {
   if (F.edit) { const o = F.edit; if ((o.account || 'Cash') === entry.account && o.type !== 'Transfer' && F.type !== 'Transfer' && askGap(m, entry.account, r2((+entry.in || 0) - (+entry.out || 0) - (+o.in || 0) + (+o.out || 0)), o.date)) entry.gap = true; return saveEdit(o, entry); }
   if (F.gap === true || F.gap === undefined && askGap(m, entry.account, (+entry.in || 0) - (+entry.out || 0), entry.date)) entry.gap = true;
   const cid = uid();
-  if (S.mode === 'sheet' && F.type === 'Payback') { // paid more than what is listed: the rest was an older debt, or it would eat the next one
-    const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who), over = x ? r2(amount - Math.max(0, x.owes)) : 0;
-    if (over > 0.004) enqueue('person', { action: 'add_person', cid: uid(), name: who, amount: over, note: '' });
+  if (F.type === 'Payback') { // paid more than what is listed: the rest was an older debt, or it would eat the next one
+    const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who), over = x || S.mode !== 'sheet' ? r2(amount - Math.max(0, x ? x.owes : 0)) : 0;
+    if (over > 0.004 && who) await olderDebt(who, over);
   }
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });

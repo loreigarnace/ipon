@@ -382,3 +382,14 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
 .nl .rings { gap: 0; margin-left: -8px; margin-right: -8px; padding-left: 0; padding-right: 0; scroll-snap-type: x mandatory; } .nl .rings .ring { flex: 0 0 20%; width: auto; scroll-snap-align: start; } .nl .rings .ring .rl { max-width: none; }
 
 /* 1.27 */ .fixes { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+
+/* 1.30: "Not sure how to log this?" */
+.unsure { display: block; position: relative; z-index: 1; margin: -2px auto -14px; padding: 8px 14px; font-size: 14px; font-weight: 600; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.guide h2 { margin: 14px 2px 8px !important; font-size: 22px !important; line-height: 1.2; }
+.gopt { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin: 8px 0; } .gopt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .gopt:active { transform: scale(.98); }
+.gopt i { font-style: normal; font-size: 24px; width: 30px; text-align: center; } .gopt b { display: block; font-size: 16px; font-weight: 650; } .gopt small { display: block; color: var(--soft); font-size: 13px; margin-top: 2px; } .gopt .grow, .gpart span { flex: 1; min-width: 0; }
+.gpart { display: flex; align-items: center; gap: 10px; padding: 6px 2px; } .gpart i { width: 38px; height: 38px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center; font-style: normal; font-size: 19px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); } .gpart i img { width: 100%; height: 100%; object-fit: contain; } .gpart i em { font-style: normal; font-weight: 700; color: var(--soft); }
+.gpart span { font-weight: 600; overflow: hidden; text-overflow: ellipsis; } .gpart input { width: 130px; text-align: right; font-weight: 650; } .gpart.me { border-top: 1px solid var(--line); margin: 4px 0 10px; padding-top: 10px; } .gpart.me b { padding-right: 13px; } .gpart.bad b, .gpart.bad span { color: var(--bad); }
+.gback { border-bottom: 1px solid var(--line); padding: 6px 0 10px; } .gback .seg { margin: 4px 0 8px; } .gback .seg button { font-size: 14px; padding: 9px 4px; }
+.gcats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px 2px; margin: 4px 0 12px; } .guide #psHint { color: var(--bad); font-size: 14px; min-height: 20px; margin: 8px 4px 0; }
+.gsay { margin: 12px 4px; font-size: 15px; line-height: 1.4; } .gsum { padding: 8px 16px; margin: 8px 0 4px; } .guide .wrow span { overflow-wrap: anywhere; }
