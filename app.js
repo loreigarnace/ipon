@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.31.0';
+const VERSION = '1.31.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -258,15 +258,17 @@ let syncing = false;
 let budSent = null; // the last budget sent, checked against what the sheet sends back
 async function sync() {
   if (syncing || !navigator.onLine) return;
-  syncing = true;
+  syncing = true; let more = false;
   try {
     if (S.mode === 'sheet' && S.conn) {
       const held = {}; // changes the sheet's older script can't take yet stay on the phone and go later
       for (;;) {
         const item = LS.get('queue', []).find(x => !held[x.id]); if (!item) break;
+        LS.set('queue', LS.get('queue', []).map(x => x.id === item.id ? { ...x, tried: 1 } : x)); // it may reach the sheet even if the answer never comes back
         let r; try { r = await call(S.conn, item.body); } catch (e) { if (item.kind === 'budget') toast('Budget not saved yet: ' + (e.message || 'no answer from your sheet')); throw e; }
         if (item.kind === 'budget') budSent = { body: item.body, r };
         if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
+        if (item.kind === 'delete' && !r.ok && /entry not found/.test(r.error || '')) r = { ok: true }; // already gone, which is what was asked
         if (!r.ok && !/row moved|no checkbox|bad row/.test(r.error || '')) { // never dropped: it waits on Home until it is sent again or let go
           LS.set('refused', LS.get('refused', []).concat({ id: item.id, kind: item.kind, body: item.body, error: r.error || 'no reason given', at: todayYmd() }));
           toast('Your sheet did not take something. It is kept on Home');
@@ -278,6 +280,7 @@ async function sync() {
         LS.set('queue', q);
       }
       const s = await call(S.conn, { action: 'summary' });
+      more = LS.get('queue', []).some(x => !held[x.id]); // changed while the sheet was answering: send it now, not next time
       if (s.ok) { LS.set('cache', s); if ('profile' in s) mergeProfile(s.profile); }
       if (budSent) { // say plainly whether the sheet kept the budget, trips included
         const want = (budSent.body.days || []).length, got = s.ok && s.budget ? (s.budget.days || []).length : -1;
@@ -294,6 +297,7 @@ async function sync() {
     if (e.auth) toast(e.message);
   } finally { syncing = false; }
   render(true);
+  if (more) return sync();
 }
 function enqueue(kind, body) { if (kind === 'log' || kind === 'edit' || kind === 'del') LS.set('logAt', Date.now()); const q = LS.get('queue', []); q.push({ id: uid(), kind, body }); LS.set('queue', q); sync(); }
 
@@ -1680,7 +1684,8 @@ const splitOf = r => { const id = r && (r.id || r.cid && 'a' + r.cid); return id
 const dropSplit = r => { const s = splitOf(r); if (s) LS.set('splits', LS.get('splits', []).filter(x => x.ids[0] !== s.ids[0])); }; // one part was changed by hand, so the old answers no longer match
 async function dropEntry(id) {
   if (S.mode !== 'sheet') return dbDel('tx', id);
-  const q = LS.get('queue', []); if (!syncing && q.some(x => x.kind === 'log' && 'a' + x.body.cid === id)) return LS.set('queue', q.filter(x => !(x.kind === 'log' && 'a' + x.body.cid === id)));
+  const q = LS.get('queue', []), l = q.find(x => x.kind === 'log' && 'a' + x.body.cid === id);
+  if (l) { LS.set('queue', q.filter(x => x !== l && !(x.kind === 'edit' && x.body.id === id))); if (l.tried) enqueue('delete', { action: 'delete', row: 0, id, orig: {} }); return; }
   const c = LS.get('cache', {}), i = (c.fronted && c.fronted.owesYou || []).reduce((l, x) => l.concat(x.items || []), []).concat(c.todayRows || []).find(x => x.id === id);
   enqueue('delete', { action: 'delete', row: i && i.row || 0, id, orig: {} }); patchRows({ id, row: i && i.row }, null);
 }
@@ -2133,10 +2138,10 @@ function patchRows(r, entry) {
   const h = LS.get('hist', {}); Object.keys(h).forEach(k => { h[k].rows = fix(h[k].rows); h[k].at = 0; }); LS.set('hist', h);
 }
 async function putLocal({ gap, ...row }) { const before = gap ? acctSums(await dbAll('tx')) : 0; await dbPut('tx', row); if (gap) keepLocal(before, acctSums(await dbAll('tx'))); }
-const unsent = r => r.pending && !syncing ? LS.get('queue', []).findIndex(x => x.kind === 'log' && x.body.cid === r.cid) : -1; // not in the sheet yet: change it right in the queue
+const unsent = r => r.pending ? LS.get('queue', []).findIndex(x => x.kind === 'log' && x.body.cid === r.cid) : -1; // not in the sheet yet: change it right in the queue
 async function saveEdit(r, entry) {
   dropSplit(r); const n = unsent(r);
-  if (n >= 0) { const q = LS.get('queue', []); q[n].body = { ...q[n].body, ...entry }; LS.set('queue', q); sync(); }
+  if (n >= 0) { const q = LS.get('queue', []); q[n].body = { ...q[n].body, ...entry }; LS.set('queue', q); if (q[n].tried) enqueue('edit', { action: 'edit', row: 0, id: 'a' + r.cid, orig: {}, ...entry }); else sync(); }
   else if (S.mode === 'sheet') { if (r.pending) r = { ...r, id: 'a' + r.cid, row: 0 };
     enqueue('edit', { action: 'edit', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what }, ...entry });
     patchRows(r, entry);
@@ -2246,7 +2251,7 @@ async function connected(conn, role) {
   try {
     const r = await call(conn, { action: 'ping' });
     if (!r.ok || r.role !== role) throw new Error('bad');
-    if (role === 'owner') { S.mode = 'sheet'; S.conn = conn; LS.del('cache'); }
+    if (role === 'owner') { S.mode = 'sheet'; S.conn = conn; LS.del('cache'); (S.refunds || []).forEach(r => enqueue('refund', { action: 'refund_save', ...r })); delete S.refunds; } // refunds still waiting move to the sheet too
     else S.partnerConn = conn;
     saveSettings(); toast(role === 'owner' ? 'Connected to your sheet' : 'Sharing glimpses with your partner');
     go(role === 'owner' && !S.profileDone ? 'intake' : 'today'); sync();
