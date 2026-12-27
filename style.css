@@ -393,3 +393,8 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
 .gback { border-bottom: 1px solid var(--line); padding: 6px 0 10px; } .gback .seg { margin: 4px 0 8px; } .gback .seg button { font-size: 14px; padding: 9px 4px; }
 .gcats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px 2px; margin: 4px 0 12px; } .guide #psHint { color: var(--bad); font-size: 14px; min-height: 20px; margin: 8px 4px 0; }
 .gsay { margin: 12px 4px; font-size: 15px; line-height: 1.4; } .gsum { padding: 8px 16px; margin: 8px 0 4px; } .guide .wrow span { overflow-wrap: anywhere; }
+
+/* 1.31: refunds on the way, amounts you can tap to fix */
+.rfi { text-align: left; } .rfi b { font-weight: 650; overflow-wrap: anywhere; } .rf .balck:first-of-type { border-top: 0; }
+.amtfix { font-weight: 650; padding: 8px 0 8px 8px; text-align: right; } .amtfix em, .gfix em { display: block; font-style: normal; font-size: 12px; font-weight: 500; color: var(--soft); text-decoration: underline; text-underline-offset: 2px; }
+.gfix { width: 100%; text-align: left; } .gfix b { text-align: right; } .gfix em { display: inline; margin-left: 8px; }

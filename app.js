@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.30.0';
+const VERSION = '1.31.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -213,7 +213,9 @@ async function baseModel() {
     const dueQ = queue.filter(x => x.kind === 'due').map(x => x.body), bills = base.bills && dueQ.length ? { ...base.bills, dueSoon: (base.bills.dueSoon || []).map(x => { const q = dueQ.filter(y => y.item === x.item).pop(); return q ? { ...x, amount: q.amount } : x; }) } : base.bills;
     const payables = base.payables ? applyPay(base.payables, queue.filter(x => x.kind === 'pay').map(x => x.body)) : null;
     const ppl = queue.filter(x => x.kind === 'person').map(x => x.body), fronted = base.fronted ? withPeople(base.fronted, ppl, pendingLogs) : base.fronted;
-    return { today, limit, limitOn: limitFn(budget, limit), budget, payables, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted, bills,
+    queue.filter(x => x.kind === 'amount').forEach(x => { const b = x.body; (b.where === 'plan' ? (plan && plan.sections || []).reduce((l, s) => l.concat(s.items), []) : fronted && fronted.coming || []).forEach(i => { if (i.row === b.row && i.item === b.item) { i.amount = b.amount; delete i.shown; } }); });
+    const refunds = applyRefunds(base.refunds || [], queue.filter(x => x.kind === 'refund').map(x => x.body));
+    return { today, refunds, limit, limitOn: limitFn(budget, limit), budget, payables, todayRows: rows, days, quiet, totals, balances, month: { byCategory: byCat, family }, plan, fronted, bills,
              lists: addNames(base.lists && base.lists.categories && base.lists.categories.length ? withFamily(base.lists) : S.lists, ppl), partner: base.partner,
              updated: c && c.now, waiting: queue.length, gaps: base.gaps ? gaps : null, refused: LS.get('refused', []), ...mood(days, today, limitFn(budget, limit), quiet) };
   }
@@ -232,14 +234,14 @@ async function baseModel() {
   const sums = acctSums(tx), bal = S.bal || {};
   const balances = Object.keys(bal).map(a => ({ account: a, balance: Math.round((bal[a] + (sums[a] || 0)) * 100) / 100 }));
   return { today, limit, limitOn: limitFn(S.budget, limit), budget: S.budget || null, payables: S.payables || [], totals: totalsOf(tx, today, rollBudget(S.budget, today)), balances, todayRows: tx.filter(r => r.date === today).sort((a, b) => a.made - b.made), days, quiet, month: { byCategory: byCat, family }, plan,
-           fronted: { owesYou: localOwes(owed, tx, S.oweFrom), coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, saved: tx, gaps: S.gaps || {}, refused: [],
+           fronted: { owesYou: localOwes(owed, tx, S.oweFrom), coming: [] }, bills: { dueSoon: bills }, lists: S.lists, partner: LS.get('partnerGlimpse', null), waiting: 0, local: true, refunds: S.refunds || [], saved: tx, gaps: S.gaps || {}, refused: [],
            ...mood(days, today, limitFn(S.budget, limit), quiet, S.started) };
 }
 function addNames(l, ppl) { const people = l.people.slice(); ppl.forEach(p => { if (p.name && people.indexOf(p.name) < 0) people.push(p.name); }); return { ...l, people }; }
 function withPeople(f, ppl, logs) {
   const list = (f.owesYou || []).map(x => ({ ...x, items: x.items && x.items.slice() })), of = n => list.find(x => x.person === n);
   ppl.forEach(p => { if (p.action === 'set_opening') { const y = of(p.person); if (y) { y.owes = r2(y.owes + p.amount - (y.opening || 0)); y.opening = p.amount; } return; } const x = of(p.name); if (x) { x.owes = r2(x.owes + p.amount); x.opening = r2((x.opening || 0) + p.amount); } else list.push({ person: p.name, owes: p.amount, opening: p.amount, note: p.note, since: '', items: [] }); });
-  logs.forEach(l => { const x = of(l.who), a = l.type === 'Fronted' ? l.out : l.type === 'Payback' ? -l.in : 0; if (!x || !a) return; x.owes = r2(x.owes + a); if (x.items) x.items.unshift({ date: l.date, what: l.what, note: l.note, amount: a, account: l.account, pending: true }); });
+  logs.forEach(l => { const x = of(l.who), a = l.type === 'Fronted' ? l.out : l.type === 'Payback' ? -l.in : 0; if (!x || !a) return; x.owes = r2(x.owes + a); if (x.items) x.items.unshift({ date: l.date, what: l.what, note: l.note, amount: a, account: l.account, category: l.category, cid: l.cid, pending: true }); });
   return { ...f, owesYou: list };
 }
 function withFamily(l) { const t = l.types.slice(); if (t.indexOf('Family') < 0) t.splice(1, 0, 'Family'); return { ...l, types: t }; }
@@ -444,7 +446,7 @@ async function render(keepScroll) {
   // keep what someone is typing on the setup screens when a sync redraws them
   const typed = {};
   if (keepScroll && (route === 'intake' || route === 'settings')) document.querySelectorAll('#screen input[id], #screen input[data-bal]').forEach(el => { if (el.type !== 'file' && el.value !== el.defaultValue) typed[el.id || 'b:' + el.dataset.bal] = el.value; }); // only what you typed
-  ROWS = [];
+  ROWS = []; EA = [];
   $('#screen').innerHTML = fn(m);
   Object.keys(typed).forEach(k => { const el = k.startsWith('b:') ? document.querySelector(`[data-bal="${CSS.escape(k.slice(2))}"]`) : document.getElementById(k); if (el) el.value = typed[k]; });
   if (GOTO) OPEN[GOTO] = 1;
@@ -581,7 +583,7 @@ function viewHome(m) {
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
-  ${foundCard()}${refusedCard(m)}${gapsCard(m)}${checksCard(m)}
+  ${foundCard()}${refusedCard(m)}${refundCard(m, true)}${gapsCard(m)}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
     ${power !== null ? `<div class="muted">${leftLabel(o)}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
@@ -765,7 +767,7 @@ function viewLog(m) {
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
-  ${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
+  ${ed && splitOf(ed) ? `<button class="btn ghost" data-act="fixSplit" style="margin-top:10px">Fix the whole ${peso(pnum(splitOf(ed).g.total))} split</button>` : ''}${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
 }
 let HM = null; const HLOAD = {};
 const monthName = k => new Date(k + '-15T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -1091,7 +1093,7 @@ function gapsCard(m) {
     ${g.map(x => `<div class="balck">${bankMark(x.a)}<div class="grow"><b>${esc(x.a)}</b><small>${peso(Math.abs(x.amt))} ${x.amt < 0 ? 'went out' : 'came in'}, found ${esc(shortDay(x.at))}</small>
       <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-gaplog="${esc(x.a)}">Log it</button><button class="chip small" data-gapoff="${esc(x.a)}">Let it go</button></div></div></div>`).join('')}</div>`;
 }
-const REFUSED = { bal: 'Balance update', limit: 'Daily limit', budget: 'Budget', pay: 'Bill change', due: 'Bill amount', tick: 'Plan tick', person: 'Person', quiet: 'No-spend day', profile: 'Name or family budget', gap: 'Difference' };
+const REFUSED = { bal: 'Balance update', limit: 'Daily limit', budget: 'Budget', pay: 'Bill change', due: 'Bill amount', tick: 'Plan tick', person: 'Person', quiet: 'No-spend day', profile: 'Name or family budget', gap: 'Difference', refund: 'Refund', amount: 'Amount fix' };
 const WHY = { 'entry not found': 'That entry is no longer in your sheet.', 'need one amount': 'It needs an amount.', 'bill not found': 'That bill is no longer in your sheet.', 'person not found': 'That person is no longer in your sheet.' };
 function refusedCard(m) {
   const l = m.refused || []; if (!l.length) return '';
@@ -1129,7 +1131,7 @@ function viewPlan(m) {
     const out = []; let pend = null;
     s.items.forEach(i => {
       if (isUsd(i) && !i.total) { pend = i; return; }
-      if (pend && !i.total) { i = { ...i, note: [i.note, usdTxt(pend.amount) + ' in US dollars'].filter(Boolean).join(' · ') }; pend = null; }
+      if (pend && !i.total) { i = { ...i, note: [i.note, usdTxt(pend.amount) + ' in US dollars'].filter(Boolean).join(' · '), usd: pend }; pend = null; }
       out.push(i);
     });
     if (pend) out.push({ ...pend, dollars: true });
@@ -1146,8 +1148,8 @@ function viewPlan(m) {
       const tick = i.paid !== null && i.paid !== undefined && !i.total;
       if (i.seen && !i.paid) i = { ...i, note: ['Logged ' + shortDay(i.seen), i.note].filter(Boolean).join(' · ') };
       return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : ''}
-      <div class="grow"><div class="t wrap" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}</div>` : ''}</div>
-      <div class="num" style="${i.total ? 'font-weight:700' : ''}">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
+      <div class="grow"><div class="t wrap" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}${i.usd && i.usd.row && !i.usd.fixed ? ` <button class="elink" data-ea="${EA.push({ where: 'plan', row: i.usd.row, item: i.usd.item, amount: i.usd.amount, usd: true }) - 1}">Edit dollars</button>` : ''}</div>` : ''}</div>
+      ${i.total || !m.local && (!i.row || i.fixed || /^days\b/i.test(i.item)) ? `<div class="num" style="font-weight:700">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>` : fixable(i.dollars ? usdTxt(i.amount) : peso(i.amount), m.local ? { store: 'plan', id: i.id, item: i.item, amount: i.amount } : { where: 'plan', row: i.row, item: i.item, amount: i.amount, usd: i.dollars })}${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
     }).join(''), inn || !ticks.length ? '' : open.length ? `${open.length} of ${ticks.length} still to pay` : 'All paid', secLook(s.name || ''));
   }).join('');
   const sum = !o && p.summary.length ? fold('holds', 'If the plan holds', '', p.summary.map(s => line(esc(s.label), peso(s.amount))).join('')) : '';
@@ -1234,7 +1236,7 @@ function budgetCard(m) {
   return `<div class="sect"><div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Starts</div><input type="date" id="bdFrom" value="${esc(b.from)}"></div><div style="flex:1;min-width:0"><div class="label" style="margin-top:0">Ends</div><input type="date" id="bdTo" value="${esc(b.to)}"></div></div>
     <div class="label">Money coming in that you will spend (optional)</div><input id="bdPlus" inputmode="decimal" value="${esc(b.plus || '')}" placeholder="0">
     <div class="label">Days with a different limit</div>
-    ${b.days.length ? b.days.map((x, i) => `<div class="mrow"><span>${esc(x.name || 'Trip')}, ${esc(shortDay(x.from))} to ${esc(shortDay(x.to))}</span><span><b class="num">${peso(x.limit)}</b> a day <button class="muted" data-bdrm="${i}" aria-label="Remove" style="padding:6px 8px">×</button></span></div>`).join('') : '<div class="muted" style="font-size:13px">None. Add one for a trip.</div>'}
+    ${b.days.length ? b.days.map((x, i) => `<div class="mrow"><span>${esc(x.name || 'Trip')}, ${esc(shortDay(x.from))} to ${esc(shortDay(x.to))}</span><span><button class="num amtfix" data-bded="${i}">${peso(x.limit)} a day<em>Edit</em></button> <button class="muted" data-bdrm="${i}" aria-label="Remove" style="padding:6px 8px">×</button></span></div>`).join('') : '<div class="muted" style="font-size:13px">None. Add one for a trip.</div>'}
     <details class="spent"><summary>Add a trip</summary><input id="bdName" placeholder="Like Manila" style="margin-top:8px">
       <div class="row" style="gap:10px"><div style="flex:1;min-width:0"><div class="label">First day</div><input type="date" id="bdA"></div><div style="flex:1;min-width:0"><div class="label">Last day</div><input type="date" id="bdB"></div></div>
       <div class="label">Limit a day</div><input id="bdLim" inputmode="decimal" placeholder="Like 4000"><button class="btn ghost" data-act="bdAdd" style="margin-top:10px">Add and save trip</button></details>
@@ -1470,7 +1472,7 @@ function newPerson(m, done, left) { // just a name and a face, from the Log scre
 // ---- "Not sure how to log this?": pick what happened in plain words, answer one question at a time, and it becomes normal entries ----
 let G = null; // the answers so far
 const GKIND = [['split', '🧾', 'I paid, and some of it is for other people', 'A shared dinner, or something you bought for someone'], ['back', '💸', 'Someone paid me back', 'All or part of what they owe you'], ['refund', '↩️', 'I got a refund', 'A return, an exchange or a cancelled order']];
-const GSTEPS = { split: ['total', 'what', 'who', 'parts', 'back', 'sum'], back: ['who', 'amt', 'extra', 'sum'], refund: ['landed', 'for', 'amt', 'extra', 'sum'] };
+const GSTEPS = { split: ['total', 'what', 'who', 'parts', 'back', 'sum'], back: ['who', 'amt', 'extra', 'sum'], refund: ['landed', 'for', 'amt', 'extra', 'sum'], arrived: ['acct', 'amt', 'rest', 'extra', 'sum'] };
 const pnum = v => { const n = +String(v === undefined || v === null ? '' : v).replace(/[₱,\s]/g, ''); return n > 0 && isFinite(n) ? r2(n) : 0; };
 function evenParts(total, n, me) { // everyone the same; the odd centavos stay with you, or with the last person
   const c = Math.round(total * 100), k = n + (me ? 1 : 0), each = Math.floor(c / k), out = Array(n).fill(each);
@@ -1513,8 +1515,12 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
 }
 const gOwed = (m, who) => { const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who); return x ? x.owes : 0; };
 function gStep(m, d) { // the next question, skipping "the extra" when there is none
-  const s = GSTEPS[G.k]; let i = s.indexOf(G.step) + d;
-  if (s[i] === 'extra' && !(G.who && r2(pnum(G.amt) - Math.max(0, gOwed(m, G.who))) > 0.004)) { G.extra = ''; i += d; }
+  const s = GSTEPS[G.rid ? 'arrived' : G.k]; let i = s.indexOf(G.step) + d;
+  for (;;) { // questions that do not apply are skipped, both ways
+    if (s[i] === 'rest' && !(r2(G.due - pnum(G.amt)) > 0.004)) { G.rest = ''; i += d; }
+    else if (s[i] === 'extra' && !(G.who && r2(pnum(G.amt) - Math.max(0, gOwed(m, G.who))) > 0.004)) { G.extra = ''; i += d; }
+    else break;
+  }
   if (i < 0) G = { ...G, k: '', step: '' }; else G.step = s[i];
 }
 function guideBody(m) {
@@ -1534,14 +1540,16 @@ function guideBody(m) {
   if (G.step === 'parts') return ['How much was each part?', `<p class="note" style="margin:4px 2px 8px">I split ${peso(pnum(G.total))} evenly. Change any part that was different.</p>${G.ppl.map(p => `<label class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><input data-gpart="${esc(p)}" class="num" inputmode="decimal" autocomplete="off" value="${esc(G.part[p] || '')}"></label>`).join('')}<div class="gpart me" id="gRest"></div><button class="chip small" data-g="even">Split evenly again</button>` + next()];
   if (G.step === 'back') return ['Is anyone paying you back?', G.ppl.map(p => { const h = G.how[p] || 'owes'; return `<div class="gback"><div class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><b class="num">${peso(pnum(G.part[p]))}</b></div><div class="seg">${[['owes', 'Will pay me'], ['paid', 'Already paid'], ['treat', 'My treat']].map(o => `<button data-ghow="${o[0]}" data-p="${esc(p)}" class="${h === o[0] ? 'on' : ''}">${o[1]}</button>`).join('')}</div>${h === 'paid' ? pick('into:' + esc(p), 'It went into', accts, G.into[p] || G.acct) : ''}</div>`; }).join('') + next()];
   if (G.step === 'who') { const o = p => gOwed(m, p), l = ppl.slice().sort((a, b) => (o(b) > 0.005) - (o(a) > 0.005)); return ['Who paid you?', `<div class="whos wrap">${l.map(p => face(p, G.who === p, o(p) > 0.005 ? peso0(o(p)) : '')).join('')}${plus}</div>`]; }
-  if (G.step === 'landed') return ['Is the refund in your account already?', opt('yes', 'Yes, I have it', '', G.landed === 'yes') + opt('no', 'Not yet, still waiting', '', G.landed === 'no') + (G.landed === 'no' ? '<p class="gsay">Nothing to log yet. Leave the full amount as it is, and come back here when the money lands.</p><button class="btn" data-ps="x">Got it</button>' : '')];
+  if (G.step === 'landed') return ['Is the refund in your account already?', opt('yes', 'Yes, I have it', '', G.landed === 'yes') + opt('no', 'Not yet, still waiting', 'Ipon keeps it on Home so you don’t forget', G.landed === 'no')];
+  if (G.step === 'acct') return ['Where did it get credited?', m.lists.accounts.map(a => opt(a, esc(a), '', G.acctSet && G.acct === a)).join('')];
+  if (G.step === 'rest') { const e = peso(r2(G.due - pnum(G.amt))); return [`What about the other ${e}?`, opt('wait', 'Still coming', `Ipon keeps waiting for ${e}`, G.rest === 'wait') + opt('all', 'That’s all I’m getting', '', G.rest === 'all')]; }
   if (G.step === 'for') return ['Who was the item for?', `<p class="note" style="margin:4px 2px 8px">If you bought it for someone who is paying you back, tap them.</p>${opt('', 'For me', 'Or something I treated someone to', G.forSet && !G.who)}<div class="whos wrap">${ppl.map(p => face(p, G.who === p, gOwed(m, p) > 0.005 ? peso0(gOwed(m, p)) : '')).join('')}</div>`];
-  if (G.step === 'amt') { const o = gOwed(m, G.who); return [G.k === 'refund' ? 'How much was refunded?' : `How much did ${n} pay?`, (G.who ? `<p class="note" style="margin:4px 2px 8px">${o > 0.005 ? `${n} owes you ${peso(o)}.` : `Nothing is listed for ${n} right now.`}</p>` : '') + money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + note('Notes (optional)') + next()]; }
+  if (G.step === 'amt') { const o = gOwed(m, G.who); return [G.rid ? 'How much arrived?' : G.k === 'refund' ? 'How much was refunded?' : `How much did ${n} pay?`, (G.who ? `<p class="note" style="margin:4px 2px 8px">${o > 0.005 ? `${n} owes you ${peso(o)}.` : `Nothing is listed for ${n} right now.`}</p>` : '') + money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + note('Notes (optional)') + next()]; }
   if (G.step === 'extra') { const e = peso(r2(pnum(G.amt) - Math.max(0, gOwed(m, G.who)))); return [`What is the extra ${e}?`, `<p class="note" style="margin:4px 2px 8px">That is more than ${n} owes you.</p>` + (G.k === 'back' ? opt('return', 'A mistake, I’m sending it back', '', G.extra === 'return') + opt('old', 'An older debt I never logged', '', G.extra === 'old') + opt('gift', 'A gift, or they said keep it', '', G.extra === 'gift') : opt('return', `It’s ${n}’s, I’m giving it to them`, 'They already paid you for it', G.extra === 'return') + opt('mine', 'It’s mine to keep', '', G.extra === 'mine'))]; }
   const p = guidePlan(G, gOwed(m, G.who)); if (p.err || !p.rows) return ['Check this', `<p class="gsay">${esc(p.err || 'Something is missing. Go back one step.')}</p>`];
-  return ['Is this right?', `<div class="card gsum">${p.say.map(s => `<div class="wrow"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}</b></div>`).join('')}</div>
+  return ['Is this right?', `<div class="card gsum">${(G.k === 'split' ? [['You paid in total', pnum(G.total), 'total']] : []).concat(p.say).map(s => /still owes you$/.test(s[0]) ? `<div class="wrow"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}</b></div>` : `<button class="wrow gfix" data-gs="${s[2] || (G.k === 'split' ? 'parts' : 'amt')}"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}<em>Edit</em></b></button>`).join('')}</div>${G.rest === 'wait' ? `<p class="gsay">Ipon keeps waiting for the other ${peso(r2(G.due - pnum(G.amt)))}.</p>` : ''}
     <div class="label">Your accounts</div>${Object.keys(p.net).map(a => `<div class="wrow" style="padding:4px 4px"><span>${esc(a)}</span><b class="num">${p.net[a] < 0 ? '−' : '+'}${peso(Math.abs(p.net[a]))}</b></div>`).join('') || '<p class="note" style="margin:4px">No change.</p>'}
-    ${p.ret ? `<p class="gsay">Until you send the ${peso(p.ret)} back, your real ${esc(G.acct)} balance will be that much higher than Ipon's. After that they match.</p>` : ''}${p.rows.length ? next('Log it', 'log') : '<p class="gsay">There is nothing to log.</p><button class="btn" data-ps="x">Done</button>'}`];
+    ${p.ret ? `<p class="gsay">Until you send the ${peso(p.ret)} back, your real ${esc(G.acct)} balance will be that much higher than Ipon's. After that they match.</p>` : ''}${p.rows.length ? next(G.redo ? 'Save the fix' : 'Log it', 'log') : G.rid ? next('Done, stop waiting for it', 'log') : '<p class="gsay">There is nothing to log.</p><button class="btn" data-ps="x">Done</button>'}`];
 }
 async function openGuide() {
   if (!G) return; const m = await model(), had = document.getElementById('paySheet'); if (had) had.remove();
@@ -1555,7 +1563,7 @@ async function openGuide() {
   };
   const go1 = n => { gStep(m, n); draw(true); };
   d.oncancel = () => { G = null; setTimeout(() => d.remove()); };
-  d.oninput = e => { const t = e.target; if (t.dataset.gpart) { G.part[t.dataset.gpart] = t.value; G.touched = true; rest(); hint(''); } else if (t.dataset.gf && t.tagName !== 'SELECT') { G[t.dataset.gf] = t.value.replace(t.tagName === 'TEXTAREA' ? /\n/g : /$^/, ' '); if (t.dataset.gf === 'total') G.touched = false; if (t.dataset.gf === 'amt') G.extra = ''; hint(''); } };
+  d.oninput = e => { const t = e.target; if (t.dataset.gpart) { G.part[t.dataset.gpart] = t.value; G.touched = true; rest(); hint(''); } else if (t.dataset.gf && t.tagName !== 'SELECT') { G[t.dataset.gf] = t.value.replace(t.tagName === 'TEXTAREA' ? /\n/g : /$^/, ' '); if (t.dataset.gf === 'amt') G.extra = ''; hint(''); } };
   d.onchange = e => { const t = e.target; if (t.tagName !== 'SELECT') return; const f = t.dataset.gf; if (f.indexOf('into:') === 0) G.into[f.slice(5)] = t.value; else G[f] = t.value; t.parentNode.querySelector('b').textContent = t.selectedOptions[0].textContent; };
   d.onclick = async e => {
     if (e.target === d) return; // a stray tap outside must not lose the answers
@@ -1572,8 +1580,9 @@ async function openGuide() {
     if (x.gme !== undefined) { G.me = !!x.gme; G.touched = false; d.querySelectorAll('[data-gme]').forEach(y => y.classList.toggle('on', y === b)); return; }
     if (x.gc) { G.cat = x.gc; d.querySelectorAll('[data-gc]').forEach(y => { y.classList.toggle('on', y === b); y.setAttribute('aria-pressed', y === b); }); return hint(''); }
     if (x.ghow) { G.how[x.p] = x.ghow; const s = d.scrollTop; draw(); d.scrollTop = s; return; }
-    if (x.gv !== undefined) { if (G.step === 'landed') { G.landed = x.gv; return x.gv === 'yes' ? go1(1) : draw(); } if (G.step === 'for') { G.who = ''; G.forSet = true; } else G.extra = x.gv; return go1(1); }
-    if (x.g === 'prev') return go1(-1);
+    if (x.gv !== undefined) { if (G.step === 'landed') { G.landed = x.gv; if (x.gv === 'yes') return go1(1); const r = { amount: pnum(G.amt) || '', item: G.note, who: '' }; close(); return refundForm(m, r); } if (G.step === 'acct') { G.acct = x.gv; G.acctSet = true; return go1(1); } if (G.step === 'rest') { G.rest = x.gv; return go1(1); } if (G.step === 'for') { G.who = ''; G.forSet = true; } else G.extra = x.gv; return go1(1); }
+    if (x.g === 'prev') { if (G.rid && G.step === 'acct' || G.redo && G.step === 'total') return close(); return go1(-1); }
+    if (x.gs) { G.step = x.gs; return draw(true); }
     if (x.g === 'even') { G.touched = false; gEven(); return draw(); }
     if (x.g === 'next') {
       if (G.step === 'total' && !pnum(G.total)) return hint('Type the total first.');
@@ -1589,17 +1598,22 @@ async function openGuide() {
 }
 function gEven() { const v = evenParts(pnum(G.total), G.ppl.length, G.me); G.part = {}; G.ppl.forEach((p, i) => { G.part[p] = String(v[i]); }); }
 async function guideSave(m) {
-  const g = G, p = guidePlan(g, gOwed(m, g.who)); if (!p.rows || !p.rows.length) return;
+  const g = G, p = guidePlan(g, gOwed(m, g.who)); if (!p.rows || !p.rows.length && !g.rid) return;
   const mixed = a => p.rows.some(r => r.account === a && r.in) && p.rows.some(r => r.account === a && r.out), gap = {};
-  Object.keys(p.net).forEach(a => { gap[a] = !mixed(a) && askGap(m, a, p.net[a], g.date); }); // asked once for each account, not for every line
+  if (!g.redo) Object.keys(p.net).forEach(a => { gap[a] = !mixed(a) && askGap(m, a, p.net[a], g.date); }); // asked once for each account, not for every line
   const listed = (m.fronted && m.fronted.owesYou || []).map(x => x.person);
   if (S.mode === 'sheet') [...new Set(p.rows.filter(r => r.type === 'Fronted' || r.type === 'Payback').map(r => r.who))].filter(w => listed.indexOf(w) < 0).forEach(name => enqueue('person', { action: 'add_person', cid: uid(), name, amount: 0, note: '' }));
   for (const o of p.old) await olderDebt(o.name, o.amount);
-  for (const r of p.rows) await commitEntry({ ...r, gap: gap[r.account] });
+  const ids = []; for (const r of p.rows) ids.push(await commitEntry({ ...r, gap: gap[r.account] }));
+  if (g.redo) for (const id of g.redo) await dropEntry(id); // the new ones are in first, so nothing is ever missing
+  const keep = LS.get('splits', []).filter(s => !g.redo || s.ids[0] !== g.redo[0]);
+  if (g.k === 'split' && !Object.values(gap).some(Boolean)) keep.push({ ids, g: { ...g, redo: null } });
+  LS.set('splits', keep.slice(-40));
+  if (g.rid) sendRefund(g.rest === 'wait' ? { action: 'refund_save', id: g.rid, item: g.note || 'Refund', amount: r2(g.due - pnum(g.amt)), who: g.who, since: g.since } : { action: 'refund_del', id: g.rid });
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (g.k === 'split') u.cat[g.cat] = (u.cat[g.cat] || 0) + 1; u.acct[g.acct] = (u.acct[g.acct] || 0) + 1; LS.set('usage', u);
   const d = document.getElementById('paySheet'); if (d) { d.close(); d.remove(); }
   G = null; F = null; ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4';
-  toast('Logged' + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : '')); go('today');
+  toast((g.redo ? 'Fixed' : p.rows.length ? 'Logged' : 'Done') + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : '')); go('today');
 }
 async function olderDebt(name, amount) { // they paid more than what is listed: the rest was owed from before Ipon knew
   if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount, note: '' });
@@ -1611,6 +1625,64 @@ function localOwes(owed, tx, from) { // phone only: what was typed by hand, plus
   tx.filter(r => r.who && (r.type === 'Fronted' || r.type === 'Payback') && (r.made === undefined || r.made >= (from || 0))).sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : (b.made || 0) - (a.made || 0))
     .forEach(r => { const x = of(r.who), a = r.type === 'Fronted' ? +r.out || 0 : -(+r.in || 0); x.owes = r2(x.owes + a); x.items.push({ date: r.date, what: r.what, note: r.note, amount: a, account: r.account, category: r.category, id: r.id, made: r.made }); });
   return list;
+}
+// ---- Refunds on the way: they wait on Home until you say which account got the money ----
+function applyRefunds(list, acts) {
+  let l = list.slice();
+  acts.forEach(b => { if (b.action === 'refund_del') l = l.filter(x => x.id !== b.id); else { const n = { id: b.id, item: b.item, amount: b.amount, who: b.who, since: b.since }, i = l.findIndex(x => x.id === b.id); if (i >= 0) l[i] = n; else l.push(n); } });
+  return l;
+}
+function sendRefund(body) { if (S.mode === 'sheet') enqueue('refund', body); else { S.refunds = applyRefunds(S.refunds || [], [body]); saveSettings(); } }
+function refundCard(m, home) {
+  const l = m.refunds || []; if (home && !l.length) return '';
+  const wait = r => { const n = Math.round((Date.parse(m.today) - Date.parse(r.since)) / 864e5); return n < 1 ? 'since today' : n === 1 ? 'waiting 1 day' : `waiting ${n} days`; };
+  return `<div class="card rf"><div class="carhd"><b>${home ? 'Did it arrive yet?' : 'Refunds on the way'}</b>${home ? '' : '<button class="chip small" data-act="refundNew">＋ Add refund</button>'}</div>
+  ${l.map(r => `<div class="balck"><button class="grow rfi" data-rfed="${esc(r.id)}"><b>${esc(r.item)} · <span class="num">${peso(r.amount)}</span></b><small>${esc([r.who ? 'For ' + r.who : '', wait(r)].filter(Boolean).join(' · '))} · <u>Edit</u></small></button><button class="chip small on" data-rfin="${esc(r.id)}">It arrived</button></div>`).join('') || '<p class="muted" style="margin:8px 4px 2px;font-size:14px">None right now. Add one and it stays on Home until the money lands.</p>'}</div>`;
+}
+function refundForm(m, r) { // a new one, or fixing one that is waiting
+  askFix({ title: r.id ? 'Fix this refund' : 'Keep track of a refund', note: r.id ? '' : 'It stays on Home until you tap It arrived. It is not counted as your money before that.', save: r.id ? 'Save' : 'Keep track of it',
+    fields: [{ id: 'amount', label: 'How much are you getting back?', money: 1, value: r.amount }, { id: 'item', label: 'What was it?', value: r.item, max: 60, ph: 'Like Shoes from the mall' }, { id: 'who', label: 'Who was it for?', opts: [['', 'Me']].concat(m.lists.people.map(p => [p, p])), value: r.who || '' }, { id: 'since', label: 'Waiting since', type: 'date', value: r.since || m.today }],
+    done: v => { sendRefund({ action: 'refund_save', id: r.id || uid(), item: v.item || 'Refund', amount: v.amount, who: v.who, since: v.since || m.today }); toast(r.id ? 'Updated' : 'Got it. It is on Home until it lands'); if (r.id) render(true); else go('today'); },
+    del: r.id && (() => { if (!confirm('Stop waiting for this refund? Nothing gets logged.')) return false; sendRefund({ action: 'refund_del', id: r.id }); toast('Removed'); render(true); }) });
+}
+// ---- One small form for fixing any amount that was typed wrong ----
+function askFix(o) {
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  d.innerHTML = `<div class="row"><h2 id="psTitle">${esc(o.title)}</h2><button class="chip small" data-ps="x">Cancel</button></div>${o.note ? `<p class="note" style="margin:4px 2px 0">${esc(o.note)}</p>` : ''}
+    ${o.fields.map(f => `<label class="label" for="fx-${f.id}">${esc(f.label)}</label>${f.opts ? `<select id="fx-${f.id}">${f.opts.map(x => `<option value="${esc(x[0])}" ${x[0] === f.value ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select>` : `<input id="fx-${f.id}" ${f.money ? 'class="payamt num" inputmode="decimal" placeholder="0"' : f.type === 'date' ? 'type="date"' : `maxlength="${f.max || 60}" placeholder="${esc(f.ph || '')}"`} autocomplete="off" value="${esc(f.value || '')}">`}`).join('')}
+    <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 0;color:var(--bad)" aria-live="polite"></div><button class="btn" data-ps="save">${o.save || 'Save'}</button>${o.del ? '<button class="btn ghost danger" data-ps="del" style="margin-top:8px">Remove</button>' : ''}`;
+  d.oninput = () => { $('#psHint', d).textContent = ''; };
+  const shut = () => { d.close(); d.remove(); }; d.oncancel = () => setTimeout(() => d.remove());
+  d.onclick = async e => {
+    const b = e.target.closest('[data-ps]'); if (!b) return;
+    if (b.dataset.ps === 'x') return shut();
+    if (b.dataset.ps === 'del') { if (o.del() !== false) shut(); return; }
+    const v = {}; for (const f of o.fields) { v[f.id] = f.money ? pnum($('#fx-' + f.id, d).value) : $('#fx-' + f.id, d).value.trim(); if (f.money && !v[f.id]) { $('#psHint', d).textContent = 'Type the amount first.'; return; } }
+    const bad = o.check && o.check(v); if (bad) { $('#psHint', d).textContent = bad; return; }
+    shut(); await o.done(v);
+  };
+  document.body.appendChild(d); d.showModal(); if (!o.fields[0].value) $('#fx-' + o.fields[0].id, d).focus(); fitSheet(d);
+}
+let EA = []; // amounts on this screen that can be tapped and fixed
+const fixable = (txt, o) => `<button class="num amtfix" data-ea="${EA.push(o) - 1}" aria-label="Fix ${esc(o.item)}">${txt}<em>Edit</em></button>`;
+function fixAmount(m, o) {
+  const local = o.store; // phone-only items can change their name too
+  askFix({ title: local ? 'Fix this' : 'Fix ' + o.item, fields: [{ id: 'amount', label: o.usd ? 'Amount in dollars' : 'How much is it really?', money: 1, value: o.amount }].concat(local ? [{ id: 'item', label: 'Name', value: o.item }] : []),
+    done: async v => {
+      if (local) { const x = (await dbAll(o.store)).find(y => y.id === o.id); if (x) await dbPut(o.store, { ...x, amount: v.amount, item: v.item || x.item }); }
+      else enqueue('amount', { action: 'fix_amount', where: o.where, row: o.row, item: o.item, amount: v.amount });
+      toast('Updated'); render(true);
+    } });
+}
+// ---- A split that was wrong from the start: fix the answers once, and its old entries are replaced ----
+const splitOf = r => { const id = r && (r.id || r.cid && 'a' + r.cid); return id ? LS.get('splits', []).find(s => s.ids.indexOf(id) >= 0) : null; };
+const dropSplit = r => { const s = splitOf(r); if (s) LS.set('splits', LS.get('splits', []).filter(x => x.ids[0] !== s.ids[0])); }; // one part was changed by hand, so the old answers no longer match
+async function dropEntry(id) {
+  if (S.mode !== 'sheet') return dbDel('tx', id);
+  const q = LS.get('queue', []); if (!syncing && q.some(x => x.kind === 'log' && 'a' + x.body.cid === id)) return LS.set('queue', q.filter(x => !(x.kind === 'log' && 'a' + x.body.cid === id)));
+  const c = LS.get('cache', {}), i = (c.fronted && c.fronted.owesYou || []).reduce((l, x) => l.concat(x.items || []), []).concat(c.todayRows || []).find(x => x.id === id);
+  enqueue('delete', { action: 'delete', row: i && i.row || 0, id, orig: {} }); patchRows({ id, row: i && i.row }, null);
 }
 function owesCard(m) { // Money: everyone who owes you, with the add button in plain sight
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => x.owes > 0.005); if (m.local && !o.length) return '';
@@ -1662,8 +1734,9 @@ function viewOwed(m) {
   if (BT === 'pay') return top + viewPay(m);
   return top + `
   <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Add person</button>'}</div><div class="card" style="padding:4px 14px">${o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
-  ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.amount)}</div>${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
-  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div><div class="num">${x.cur === 'USD' ? (x.shown || '$' + x.amount) : peso(x.amount)}</div></div>`)}</div>` : ''}
+  ${refundCard(m)}
+  ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div>${fixable(peso(x.amount), { store: 'bills', id: x.id, item: x.item, amount: x.amount })}${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
+  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div>${(t => x.row ? fixable(t, { where: 'coming', row: x.row, item: x.item, amount: x.amount, usd: x.cur === 'USD' }) : `<div class="num">${t}</div>`)(x.cur === 'USD' ? esc(x.shown || '$' + x.amount) : peso(x.amount))}</div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
     <input id="oName" placeholder="Name or bill"><div class="row" style="margin-top:8px"><input id="oAmt" inputmode="decimal" placeholder="Amount"><input id="oNote" placeholder="Note or due date"></div>
     <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
@@ -1856,7 +1929,7 @@ function bind(m) {
       backInto(m); return render();
     }
     if (t.dataset.paid) { F = { ...newForm(m), type: 'Payback', who: t.dataset.paid }; WHOX = 1e5; backInto(m); return go('log'); }
-    if (t.dataset.oi) { const x = OWE[+t.dataset.oi]; if (x.opening) return askOpening(x); return editRow(x.pending ? x : { row: x.row, id: x.id, date: x.date, account: x.account, what: x.what, note: x.note, category: x.category, type: x.type, who: x.person, made: x.made, in: x.amount < 0 ? -x.amount : 0, out: x.amount > 0 ? x.amount : 0 }); }
+    if (t.dataset.oi) { const x = OWE[+t.dataset.oi]; if (x.opening) return askOpening(x); return editRow({ pending: x.pending, cid: x.cid, row: x.row, id: x.id, date: x.date, account: x.account, what: x.what, note: x.note, category: x.category, type: x.type, who: x.person, made: x.made, in: x.amount < 0 ? -x.amount : 0, out: x.amount > 0 ? x.amount : 0 }); }
     if (t.dataset.owes !== undefined) { BT = 'owed'; return go('owed'); }
     if (t.dataset.setcat !== undefined && CAR && CAR.cats.indexOf(t.dataset.setcat) >= 0) return CAR.pick(t.dataset.setcat);
     if (t.dataset.setcat !== undefined) { F.cat = t.dataset.setcat; F.what = $('#what') ? $('#what').value : F.what; return render(); }
@@ -1930,6 +2003,8 @@ function bind(m) {
     if (act === 'edit') return editRow(ROWS[+t.dataset.i]);
     if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
     if (act === 'deleteEntry') return deleteEdit(F.edit);
+    if (act === 'fixSplit') { const s = splitOf(F.edit); if (!s) return; G = { ...JSON.parse(JSON.stringify(s.g)), step: 'total', touched: true, redo: s.ids }; return openGuide(); }
+    if (act === 'refundNew') return refundForm(m, {});
     if (act === 'saveBal') return saveBalances(m);
     if (act === 'intakeDone') return finishIntake(m);
     if (act === 'quiet') {
@@ -1939,6 +2014,12 @@ function bind(m) {
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
     if (t.dataset.setco) { const a = t.dataset.setco, on = SETCO.indexOf(a) < 0; SETCO = on ? SETCO.concat(a) : SETCO.filter(x => x !== a); t.classList.toggle('on', on); return t.setAttribute('aria-pressed', on); }
     if (t.dataset.co) { const c = BD = bdNow(m), a = t.dataset.co; c.from = $('#bdFrom').value; c.to = $('#bdTo').value; c.co = c.co.indexOf(a) >= 0 ? c.co.filter(x => x !== a) : c.co.concat(a); if (saveBudget(m)) toast(c.co.indexOf(a) >= 0 ? a + ' no longer counts as yours' : a + ' counts as yours again'); return render(true); }
+    if (t.dataset.rfed) { const r = (m.refunds || []).find(x => x.id === t.dataset.rfed); return r && refundForm(m, r); }
+    if (t.dataset.rfin) { const r = (m.refunds || []).find(x => x.id === t.dataset.rfin); if (!r) return; G = { k: 'refund', step: 'acct', rid: r.id, due: r.amount, since: r.since, landed: 'yes', forSet: true, who: r.who || '', amt: String(r.amount), note: r.item, acct: '', date: m.today, total: '', cat: '', ppl: [], me: true, part: {}, how: {}, into: {}, extra: '', rest: '' }; return openGuide(); }
+    if (t.dataset.ea) return fixAmount(m, EA[+t.dataset.ea]);
+    if (t.dataset.bded) { const i = +t.dataset.bded, x = bdNow(m).days[i]; if (!x) return;
+      return askFix({ title: 'Fix this trip', fields: [{ id: 'limit', label: 'Limit a day', money: 1, value: x.limit }, { id: 'name', label: 'Name', value: x.name }, { id: 'from', label: 'First day', type: 'date', value: x.from }, { id: 'to', label: 'Last day', type: 'date', value: x.to }],
+        check: v => !v.from || !v.to || v.to < v.from ? 'Check the first and last day.' : '', done: v => { BD = bdNow(m); BD.days[i] = v; if (saveBudget(m)) toast('Trip updated'); render(true); } }); }
     if (t.dataset.bdrm) { BD = bdNow(m); BD.from = $('#bdFrom').value; BD.to = $('#bdTo').value; BD.plus = num('#bdPlus'); BD.days.splice(+t.dataset.bdrm, 1); if (saveBudget(m)) toast('Trip removed'); return render(true); }
     if (act === 'bdAdd') {
       const a = $('#bdA').value, b = $('#bdB').value, l = +String($('#bdLim').value).replace(/[₱,\s]/g, '');
@@ -2052,8 +2133,11 @@ function patchRows(r, entry) {
   const h = LS.get('hist', {}); Object.keys(h).forEach(k => { h[k].rows = fix(h[k].rows); h[k].at = 0; }); LS.set('hist', h);
 }
 async function putLocal({ gap, ...row }) { const before = gap ? acctSums(await dbAll('tx')) : 0; await dbPut('tx', row); if (gap) keepLocal(before, acctSums(await dbAll('tx'))); }
+const unsent = r => r.pending && !syncing ? LS.get('queue', []).findIndex(x => x.kind === 'log' && x.body.cid === r.cid) : -1; // not in the sheet yet: change it right in the queue
 async function saveEdit(r, entry) {
-  if (S.mode === 'sheet') {
+  dropSplit(r); const n = unsent(r);
+  if (n >= 0) { const q = LS.get('queue', []); q[n].body = { ...q[n].body, ...entry }; LS.set('queue', q); sync(); }
+  else if (S.mode === 'sheet') { if (r.pending) r = { ...r, id: 'a' + r.cid, row: 0 };
     enqueue('edit', { action: 'edit', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what }, ...entry });
     patchRows(r, entry);
   } else await putLocal({ ...r, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 });
@@ -2061,13 +2145,14 @@ async function saveEdit(r, entry) {
 }
 async function deleteEdit(r) {
   if (!confirm('Delete this entry? This removes it from ' + (S.mode === 'sheet' ? 'your sheet.' : 'this phone.'))) return;
-  if (S.mode === 'sheet') { enqueue('delete', { action: 'delete', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what } }); patchRows(r, null); }
+  dropSplit(r); if (r.pending) await dropEntry('a' + r.cid);
+  else if (S.mode === 'sheet') { enqueue('delete', { action: 'delete', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what } }); patchRows(r, null); }
   else await dbDel('tx', r.id);
   const back = F.back || "today", op = F.open; F = null; toast("Deleted"); go(back); if (op) OPEN = op;
 }
 function editRow(r) {
-  if (r.pending) return toast('Still sending this one. Try again in a moment.');
-  if (S.mode === 'sheet' && !r.row) return toast('Sync first, then try again.');
+  if (r.pending && !r.cid) return toast('Still sending this one. Try again in a moment.');
+  if (S.mode === 'sheet' && !r.row && !r.pending) return toast('Sync first, then try again.');
   F = { amt: (a => !a ? '' : a % 1 ? a.toFixed(2) : String(a))(+r.in || +r.out || 0), type: r.type || 'Mine', cat: r.category || '', acct: r.account || 'Cash', who: r.who || '', what: r.note || ((r.what || r.description) !== r.category && !/^(Paid for|Paid back by|Moved to|Paid \S+$)/.test(r.what || r.description || '') ? r.what || r.description || '' : ''), date: r.date, edit: r, back: route, open: { ...OPEN } };
   go('log');
 }
@@ -2076,6 +2161,7 @@ async function commitEntry(e) {
   const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: e.in || '', out: e.in ? '' : e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}), ...(e.gap ? { gap: true } : {}) };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
+  return S.mode === 'sheet' ? 'a' + cid : cid; // the ID it gets in the sheet
 }
 async function tick(m, id, item) {
   if (m.local) { const all = await dbAll('plan'); const it = all.find(x => x.id === id); if (it) { it.paid = !it.paid; await dbPut('plan', it); } return render(true); }
