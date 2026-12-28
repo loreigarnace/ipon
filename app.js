@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.31.1';
+const VERSION = '1.32.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -575,7 +575,7 @@ function workedOut(m, o) { // the sum behind the big number, line by line
   <details class="worked" data-d="worked"><summary>How I got this</summary>
     ${row(esc(own.join(', ') || 'Your accounts'), peso(o.have))}${o.plus ? row('Money coming in', '+' + peso(o.plus)) : ''}${row('Savings, locked', '−' + peso(o.keep))}${o.hold - o.coBal > 0.004 ? row('Money in there that isn\'t yours', '−' + peso(o.hold - o.coBal)) : ''}
     ${o.bills.length ? row('Bills until ' + esc(shortDay(o.end)), '−' + peso(o.billT)) + o.bills.map(l => row(esc(l[0]), peso(l[1]), 'sub')).join('') : ''}${row(o.left < 0 ? 'Not covered yet' : 'Left to spend', peso(Math.abs(o.left)), 'tot')}
-    ${o.coBal > 0 ? `<p class="note" style="margin:8px 0 0">${esc(co.join(', '))} isn't in here, because you marked it as money that isn't yours to spend.</p>` : ''}${o.left < 0 ? '' : `<p class="note" style="margin:12px 0 6px">Something looks wrong?</p>${fixRow()}`}</details>`;
+    <p class="note" style="margin:8px 0 0">Bills due on ${esc(shortDay(o.end))} or later aren't taken off here.</p>${o.coBal > 0 ? `<p class="note" style="margin:8px 0 0">${esc(co.join(', '))} isn't in here, and neither are bills paid from it, because you marked it as money that isn't yours to spend.</p>` : ''}${o.left < 0 ? '' : `<p class="note" style="margin:12px 0 6px">Something looks wrong?</p>${fixRow()}`}</details>`;
 }
 function viewHome(m) {
   const lim = m.limitOn(m.today), spent = (m.days[m.today] || {}).mine || 0, pct = lim > 0 ? Math.min(100, spent / lim * 100) : spent > 0 ? 100 : 0, over = spent > lim;
@@ -1177,6 +1177,7 @@ function outlook(m) {
   const dues = !m.local && m.bills && m.bills.dueSoon || [], items = (m.plan && m.plan.sections || []).filter(x => !/coming in/i.test(x.name));
   const coming = (m.plan && m.plan.sections || []).filter(x => /coming in/i.test(x.name)).reduce((l, x) => l.concat(x.items), []).filter(i => i.paid === false);
   const who = m.fronted && m.fronted.owesYou || [];
+  const nextPay = x => { const d = dueDay(m, x); return !!d && d >= end; }; // due on payday or later: that pay covers it. No clear date still counts now, to be safe
   let monthly = 0, months = 0; const once = [], each = [], plans = [];
   for (let mo = cur; mo <= endMo; mo = addMonth(mo, 1)) {
     months++;
@@ -1193,20 +1194,21 @@ function outlook(m) {
     const owe = Math.max(0, -c.balance), listed = dues.filter(x => starts(x.item, c.account));
     const billed = (m.payables || []).filter(p => p.month && starts(p.item, c.account)); // its bill is in Bills with its own due date, so the monthly bills above already count it
     const inBills = billed.filter(p => (p.paid || []).indexOf(p.month) < 0 && !p.seen).reduce((t, p) => t + Math.max(0, p.amount - (p.spent || 0)), 0);
-    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x)).reduce((t, x) => t + x.amount, 0)) : billed.length ? 0 : owe;
+    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x) && !nextPay(x)).reduce((t, x) => t + x.amount, 0)) : billed.length ? 0 : owe;
     add(c.account + (listed.length ? ' bill' : ', what you owe'), now); after(c.account + ', newer spending', owe - now - inBills);
   });
   dues.forEach(x => {
     if (dueDone(m, x) || onCredit(x.item)) return;
     const w = itemWord(x.item), paidBy = coming.find(i => Math.abs(i.amount - x.amount) < 1 && i.item.toLowerCase().split(/[^a-z0-9]+/).indexOf(w) >= 0);
     if (paidBy) return; // like SSS, paid with company money that is still coming
+    if (nextPay(x)) return after(x.item, x.amount);
     const n = (x.item.match(/^owed to (.+)$/i) || [])[1], p = n && who.find(y => y.person.toLowerCase() === n.trim().toLowerCase()); // what they owe you comes off what you owe them
     if (p && p.owes > 0) add(x.item + ', minus what ' + p.person + ' owes you', x.amount - p.owes); else add(x.item, x.amount);
   });
   add('Monthly bills', monthly);
   once.forEach(x => add(x[0], x[1]));
   const names = dues.map(x => x.item.toLowerCase()), words = (m.payables || []).filter(p => !p.month).map(p => itemWord(p.item));
-  items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item)).reduce((t, i) => t + i.amount, 0)));
+  items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item) && !nextPay({ due: i.when })).reduce((t, i) => t + i.amount, 0)));
   if (S.familyBudget) { // the last month counts as a half when the budget ends around the middle of it
     const part = months > 1 ? Math.max(0.5, Math.round(endDay / daysIn(end) * 2) / 2) : 0;
     const fam = Math.max(0, S.familyBudget - m.month.family) + S.familyBudget * (Math.max(0, months - 2) + part); if (fam > 0.004) plans.push(['Family', fam]);
@@ -1295,9 +1297,11 @@ const payWhen = (p, month) => !p.from2 ? (p.month ? 'One time' : 'Any day') : sh
 const payState = p => p.seen ? 'Charged ' + shortDay(p.seen) : p.done ? 'Paid' : p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' ? 'Not seen yet, check it' : p.state === 'now' ? (p.to2 > p.from2 ? 'Due around now' : 'Due today') : p.state === 'soon' ? 'Coming up' : '';
 const MON = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
 const dueDay = (m, x) => { // '' when the sheet has no clear day
-  const t = String(x.due || ''), a = t.match(new RegExp('\\b(\\d{1,2}) +(' + MON + ')', 'i')), b = t.match(new RegExp('\\b(' + MON + ')[a-z]*\\.? +(\\d{1,2})(?!\\d)', 'i')), y = (t.match(/\b20\d\d\b/) || [m.today.slice(0, 4)])[0];
-  const d = a ? +a[1] : b ? +b[2] : 0, mo = a ? a[2] : b ? b[1] : ''; if (!d) return '';
-  return y + '-' + String(MON.split('|').indexOf(mo.toLowerCase()) + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  const t = String(x.due || ''), a = t.match(new RegExp('\\b(\\d{1,2}) +(' + MON + ')', 'i')), b = t.match(new RegExp('\\b(' + MON + ')[a-z]*\\.? +(\\d{1,2})(?!\\d)', 'i')), e = t.match(new RegExp('\\bend of +(' + MON + ')', 'i')), yr = (t.match(/\b20\d\d\b/) || [])[0];
+  const mo = e ? e[1] : a ? a[2] : b ? b[1] : ''; if (!mo) return '';
+  const at = y => { const k = y + '-' + String(MON.split('|').indexOf(mo.toLowerCase()) + 1).padStart(2, '0'); return k + '-' + String(e ? daysIn(k + '-01') : a ? +a[1] : +b[2]).padStart(2, '0'); };
+  const now = +m.today.slice(0, 4), one = at(yr || now);
+  return !yr && one < addDays(m.today, -180) ? at(now + 1) : one; // "Jan 20" read in December is next month, not last January
 };
 const r2 = n => Math.round(n * 100) / 100;
 function netDue(m, x) { // "Owed to Pat" minus what Pat owes you
