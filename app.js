@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.32.0';
+const VERSION = '1.33.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -170,7 +170,7 @@ async function model() {
   const m = await baseModel(); m.budget = rollBudget(m.budget, m.today); const o = outlook(m); m.outlook = o;
   if (!o) return m;
   // With savings set, the daily limit is worked out from what is really left, not typed.
-  const set = m.limitOn; m.limitOn = d => d < m.today || !o.tight && m.budget.days.some(x => d >= x.from && d <= x.to) ? set(d) : o.perDay;
+  const set = m.limitOn; m.limitOn = d => d < m.today ? set(d) : m.budget.days.some(x => d >= x.from && d <= x.to) ? Math.floor(set(d) * o.share) : o.perDay;
   return Object.assign(m, mood(m.days, m.today, m.limitOn, m.quiet, m.local ? S.started : ''));
 }
 async function baseModel() {
@@ -570,11 +570,13 @@ const fixRow = () => `<div class="fixes"><button class="chip small" data-go-in="
 function workedOut(m, o) { // the sum behind the big number, line by line
   const co = m.budget.co || [], own = m.balances.filter(x => !isCredit(x.account) && co.indexOf(x.account) < 0 && Math.abs(x.balance) > 0.004).map(x => x.account);
   const row = (l, v, c) => `<div class="wrow ${c || ''}"><span>${l}</span><b class="num">${v}</b></div>`, names = o.plans.map(p => esc(p[0]) + ' ' + peso0(p[1])).join(' and ');
-  return `${o.plans.length ? `<p class="plansay">${o.tight ? `Your plans (${names}) come out of this too.${o.left >= 0 ? ` They need ${peso0(o.planT - o.free)} more than you have left.` : ''}` : `${names} already set aside from the daily amount.`}</p>` : ''}
+  return `${o.plans.length ? `<p class="plansay">${o.tight ? `This also has to cover your plans (${names}), so Ipon trimmed everything by the same share to make it fit.` : `${names} already set aside from the daily amount.`}</p>` : ''}
   ${o.left < 0 ? `<p class="plansay">This compares what's in your accounts with your savings and bills. It doesn't mean you overspent. If something looks wrong, fix it here:</p>${fixRow()}` : ''}
   <details class="worked" data-d="worked"><summary>How I got this</summary>
     ${row(esc(own.join(', ') || 'Your accounts'), peso(o.have))}${o.plus ? row('Money coming in', '+' + peso(o.plus)) : ''}${row('Savings, locked', '−' + peso(o.keep))}${o.hold - o.coBal > 0.004 ? row('Money in there that isn\'t yours', '−' + peso(o.hold - o.coBal)) : ''}
     ${o.bills.length ? row('Bills until ' + esc(shortDay(o.end)), '−' + peso(o.billT)) + o.bills.map(l => row(esc(l[0]), peso(l[1]), 'sub')).join('') : ''}${row(o.left < 0 ? 'Not covered yet' : 'Left to spend', peso(Math.abs(o.left)), 'tot')}
+    ${o.left > 0 && o.normal && o.plans.length ? row('How it splits', '') + (o.free - o.left > 0.004 ? row('Already spent today', '−' + peso0(o.free - o.left), 'sub') : '') + row(`${o.normal} normal day${o.normal > 1 ? 's' : ''}, ${peso0(o.perDay)} each`, peso0(o.perDay * o.normal), 'sub') + o.plans.map(p => row(esc(p[0]), peso0(p[1] * o.share), 'sub')).join('') : ''}
+    ${o.ask.length ? `<p class="note" style="margin:8px 0 0">Not taken off yet, because Ipon doesn't know the day: ${esc(o.ask.map(x => x.item).join(', '))}.</p>` : ''}
     <p class="note" style="margin:8px 0 0">Bills due on ${esc(shortDay(o.end))} or later aren't taken off here.</p>${o.coBal > 0 ? `<p class="note" style="margin:8px 0 0">${esc(co.join(', '))} isn't in here, and neither are bills paid from it, because you marked it as money that isn't yours to spend.</p>` : ''}${o.left < 0 ? '' : `<p class="note" style="margin:12px 0 6px">Something looks wrong?</p>${fixRow()}`}</details>`;
 }
 function viewHome(m) {
@@ -587,7 +589,7 @@ function viewHome(m) {
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
-  ${foundCard()}${refusedCard(m)}${refundCard(m, true)}${gapsCard(m)}${checksCard(m)}
+  ${foundCard()}${refusedCard(m)}${refundCard(m, true)}${askDueCard(m)}${gapsCard(m)}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
     ${power !== null ? `<div class="muted">${leftLabel(o)}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
@@ -1177,7 +1179,13 @@ function outlook(m) {
   const dues = !m.local && m.bills && m.bills.dueSoon || [], items = (m.plan && m.plan.sections || []).filter(x => !/coming in/i.test(x.name));
   const coming = (m.plan && m.plan.sections || []).filter(x => /coming in/i.test(x.name)).reduce((l, x) => l.concat(x.items), []).filter(i => i.paid === false);
   const who = m.fronted && m.fronted.owesYou || [];
-  const nextPay = x => { const d = dueDay(m, x); return !!d && d >= end; }; // due on payday or later: that pay covers it. No clear date still counts now, to be safe
+  const ask = []; // no clear day: never taken off on a guess, Home asks when it is due
+  const wholeMo = endDay === daysIn(end);
+  const due = (item, text) => { // 'now' before payday, 'later' on payday or after, 'ask' when it is not clear
+    const said = (S.dueOn || {})[item.toLowerCase()], d = said && said > addDays(m.today, -45) ? said : dueDay(m, { due: text });
+    if (d) return d >= end ? 'later' : 'now';
+    const k = dueMonth(m, text); return !k ? 'ask' : k < endMo || k === endMo && wholeMo ? 'now' : k > endMo ? 'later' : 'ask';
+  };
   let monthly = 0, months = 0; const once = [], each = [], plans = [];
   for (let mo = cur; mo <= endMo; mo = addMonth(mo, 1)) {
     months++;
@@ -1185,30 +1193,37 @@ function outlook(m) {
       if (p.done || (p.month && mo !== cur && p.month !== mo)) return;
       if (/company/i.test(p.from) || isCo(p.from)) return; // the company pays this one
       const amt = Math.max(0, p.amount - (p.spent || 0));
-      if (mo === endMo && p.from2 >= endDay) { if (p.from2 === endDay) after(p.item, amt); return; } // due on the last day: that day's pay covers it
       if (credit.some(x => x.account === p.from)) return after(p.item + ', on ' + p.from, amt); // goes on the card's next bill
+      if ((!p.month || p.month === endMo) && (!p.from2 ? !wholeMo : p.from2 < endDay && p.to2 >= endDay)) { if (amt > 0.004 && !ask.some(x => x.id === p.id)) ask.push({ kind: 'pay', id: p.id, item: p.item, amount: amt }); return; }
+      if (mo === endMo && !(p.month && p.month < mo)) { // an unpaid one from an earlier month is overdue, so it always counts
+        if (p.from2 >= endDay) { if (p.from2 === endDay) after(p.item, amt); return; } // due on the last day: that day's pay covers it
+      }
       if (p.month) once.push([p.item, amt]); else { monthly += amt; if (amt > 0.004) each.push([p.item, amt]); }
     });
   }
   credit.forEach(c => {
     const owe = Math.max(0, -c.balance), listed = dues.filter(x => starts(x.item, c.account));
     const billed = (m.payables || []).filter(p => p.month && starts(p.item, c.account)); // its bill is in Bills with its own due date, so the monthly bills above already count it
-    const inBills = billed.filter(p => (p.paid || []).indexOf(p.month) < 0 && !p.seen).reduce((t, p) => t + Math.max(0, p.amount - (p.spent || 0)), 0);
-    const now = listed.length ? Math.min(owe, listed.filter(x => !dueDone(m, x) && !nextPay(x)).reduce((t, x) => t + x.amount, 0)) : billed.length ? 0 : owe;
-    add(c.account + (listed.length ? ' bill' : ', what you owe'), now); after(c.account + ', newer spending', owe - now - inBills);
+    const openB = billed.filter(p => (p.paid || []).indexOf(p.month) < 0 && !p.seen), openL = listed.filter(x => !dueDone(m, x));
+    const inBills = openB.reduce((t, p) => t + Math.max(0, p.amount - (p.spent || 0)), 0);
+    const now = Math.min(owe, openL.filter(x => due(x.item, x.due) === 'now').reduce((t, x) => t + x.amount, 0));
+    openL.filter(x => due(x.item, x.due) === 'ask').forEach(x => ask.push({ kind: 'due', item: x.item, amount: x.amount }));
+    if (!openB.length && !listed.length && !billed.some(p => p.month >= cur) && owe > 0.004) ask.push({ kind: 'card', item: c.account + ', what you owe', account: c.account, amount: owe });
+    add(c.account + ' bill', now); after(c.account + ', newer spending', owe - now - inBills);
   });
   dues.forEach(x => {
     if (dueDone(m, x) || onCredit(x.item)) return;
     const w = itemWord(x.item), paidBy = coming.find(i => Math.abs(i.amount - x.amount) < 1 && i.item.toLowerCase().split(/[^a-z0-9]+/).indexOf(w) >= 0);
     if (paidBy) return; // like SSS, paid with company money that is still coming
-    if (nextPay(x)) return after(x.item, x.amount);
+    const when = due(x.item, x.due); if (when === 'later') return after(x.item, x.amount); if (when === 'ask') return ask.push({ kind: 'due', item: x.item, amount: x.amount });
     const n = (x.item.match(/^owed to (.+)$/i) || [])[1], p = n && who.find(y => y.person.toLowerCase() === n.trim().toLowerCase()); // what they owe you comes off what you owe them
     if (p && p.owes > 0) add(x.item + ', minus what ' + p.person + ' owes you', x.amount - p.owes); else add(x.item, x.amount);
   });
   add('Monthly bills', monthly);
   once.forEach(x => add(x[0], x[1]));
   const names = dues.map(x => x.item.toLowerCase()), words = (m.payables || []).filter(p => !p.month).map(p => itemWord(p.item));
-  items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item) && !nextPay({ due: i.when })).reduce((t, i) => t + i.amount, 0)));
+  items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && i.amount > 0 && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item)).reduce((t, i) => {
+    const when = due(i.item, i.when); if (when === 'ask') ask.push({ kind: 'due', item: i.item, amount: i.amount }); return t + (when === 'now' ? i.amount : 0); }, 0)));
   if (S.familyBudget) { // the last month counts as a half when the budget ends around the middle of it
     const part = months > 1 ? Math.max(0.5, Math.round(endDay / daysIn(end) * 2) / 2) : 0;
     const fam = Math.max(0, S.familyBudget - m.month.family) + S.familyBudget * (Math.max(0, months - 2) + part); if (fam > 0.004) plans.push(['Family', fam]);
@@ -1220,8 +1235,10 @@ function outlook(m) {
   const allowed = have - b.keep - (+b.hold || 0) + (+b.plus || 0);
   const billT = lines.reduce((t, l) => t + l[1], 0), left = allowed - billT; // left = what is there after savings and real bills. Trips and family are plans, so they never make it look like the money is gone
   const free = left + ((m.days[m.today] || {}).mine || 0) - m.todayRows.filter(r => everyday(r) && r.type === 'Mine' && isCo(r.account)).reduce((t, r) => t + (+r.out || 0), 0); // today's spending already left the balance
-  const tight = planT > free; // the plans do not all fit: share what is left over every day, trip days too
-  return { end, have, keep: +b.keep, hold: (+b.hold || 0) + coBal, coBal, plus: +b.plus || 0, allowed, lines, later, normal, free, billT, left, plans, planT, tight, bills: lines.filter(l => l[0] !== 'Monthly bills').concat(each), perDay: Math.max(0, Math.floor(tight ? free / Math.max(1, normal + tripDays) : normal ? (free - planT) / normal : 0)) };
+  // When the typed daily limit plus the plans need more than there is, everything is trimmed by the same share. So more money can never mean a smaller daily amount.
+  const usual = +m.limit > 0 ? +m.limit : 1000, need = planT + usual * normal, share = need > 0 ? Math.max(0, Math.min(1, free / need)) : 1, tight = share < 1;
+  const tripT = Object.keys(trip).reduce((t, k) => t + trip[k][0], 0);
+  return { end, have, keep: +b.keep, hold: (+b.hold || 0) + coBal, coBal, plus: +b.plus || 0, allowed, lines, later, normal, free, billT, left, plans, planT, tight, bills: lines.filter(l => l[0] !== 'Monthly bills').concat(each), share, ask, perDay: Math.max(0, Math.floor(!normal ? (tripDays ? tripT / tripDays * share : 0) : tight ? usual * share : (free - planT) / normal)) };
 }
 // ---- budget dates (Me) ----
 let BD = null; // the dates being edited; empty until something is changed
@@ -1303,11 +1320,42 @@ const dueDay = (m, x) => { // '' when the sheet has no clear day
   const now = +m.today.slice(0, 4), one = at(yr || now);
   return !yr && one < addDays(m.today, -180) ? at(now + 1) : one; // "Jan 20" read in December is next month, not last January
 };
+const dueMonth = (m, text) => { // only a month, like "December" or "Jan 2027"
+  const x = String(text || '').trim().match(new RegExp('^(?:in |by |this )?(' + MON + ')[a-z]*\\.?(?: +(20\\d\\d))?$', 'i')); if (!x) return '';
+  const now = +m.today.slice(0, 4), at = y => y + '-' + String(MON.split('|').indexOf(x[1].toLowerCase()) + 1).padStart(2, '0'), one = at(x[2] || now);
+  return !x[2] && one + '-28' < addDays(m.today, -180) ? at(now + 1) : one;
+};
+const nth = n => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+let ASK = [];
+function askDueCard(m) {
+  ASK = m.outlook && m.outlook.ask || []; if (!ASK.length) return '';
+  return `<div class="card rf"><b>When are these due?</b><p class="note" style="margin:4px 0 4px">Ipon isn't sure, so nothing is taken off your spending power yet.</p>
+  ${ASK.slice(0, 4).map((x, i) => `<div class="balck"><span class="grow"><b>${esc(x.item)}</b><small class="num">${peso(x.amount)}</small></span><button class="chip small on" data-askdue="${i}">Set the day</button></div>`).join('')}${ASK.length > 4 ? `<p class="note" style="margin:4px 0 0">${ASK.length - 4} more after these.</p>` : ''}</div>`;
+}
+function askDue(m, x) {
+  const p = x.kind === 'pay' && (m.payables || []).find(y => y.id === x.id);
+  askFix({ title: 'When is it due?', note: `${x.item}, ${peso(x.amount)}. ${p && !p.month ? 'Pick the next day it is due. Ipon will use that day every month.' : 'If it is due before ' + shortDay(m.outlook.end) + ', it comes off your spending power.'}`, save: 'Save the day',
+    fields: [{ id: 'day', label: 'Due on', type: 'date', value: m.today }], check: v => /^\d{4}-\d{2}-\d{2}$/.test(v.day) ? '' : 'Pick a day first.',
+    done: async v => {
+      const day = nth(+v.day.slice(8)), month = v.day.slice(0, 7);
+      if (p && !p.month) for (let k = m.today.slice(0, 7); k < month; k = addMonth(k, 1)) if (p.paid.indexOf(k) < 0) await payDo(m, { action: 'pay_tick', id: p.id, month: k, paid: true }); // the next one is in a later month, so nothing is due before it
+      if (p) await payDo(m, { action: 'pay_save', id: p.id, item: p.item, amount: p.amount, day, month: p.month ? month : '', from: p.from || '' });
+      else if (x.kind === 'card') await payDo(m, { action: 'pay_save', id: uid(), item: x.account + ', ' + monthName(month) + ' bill', amount: x.amount, day, month, from: '' });
+      else { S.dueOn = { ...(S.dueOn || {}), [x.item.toLowerCase()]: v.day }; saveSettings(); }
+      toast('Saved'); render(true);
+    } });
+}
 const r2 = n => Math.round(n * 100) / 100;
 function netDue(m, x) { // "Owed to Pat" minus what Pat owes you
   const n = (String(x.item).match(/^owed to (.+)$/i) || [])[1], p = n && !m.local && (m.fronted && m.fronted.owesYou || []).find(y => y.person.toLowerCase() === n.trim().toLowerCase());
   return p && p.owes > 0.004 && p.owes < x.amount ? { amount: r2(x.amount - p.owes), off: r2(p.owes), person: p.person } : { amount: x.amount, off: 0, person: '' };
 }
+const dayOpts = v => { // one day per bill. An older range like "11th to 15th" stays until a day is picked
+  const t = String(v || '').trim(), end = /month ?end|end of/i.test(t), n = /^\d{1,2}(st|nd|rd|th)?$/i.test(t) ? parseInt(t, 10) : 0, l = [['', "I'm not sure yet"]];
+  if (t && !end && !(n > 0 && n < 32)) l.push([t, t]);
+  for (let i = 1; i < 32; i++) l.push([nth(i), nth(i)]); l.push(['Month end', 'Last day of the month']);
+  const on = end ? 'Month end' : n > 0 && n < 32 ? nth(n) : t; return l.map(o => `<option value="${esc(o[0])}" ${o[0] === on ? 'selected' : ''}>${esc(o[1])}</option>`).join('');
+};
 function payForm(m) {
   if (PF.due) return `<h2>${esc(PF.item)}</h2><div class="card"><div class="label" style="margin-top:0">How much in total</div><input id="bAmt" inputmode="decimal" value="${esc(PF.amount || '')}" placeholder="0">
     <button class="btn" style="margin-top:14px" data-act="dueSave">Save amount</button><div style="height:8px"></div><button class="btn ghost" data-act="payCancel">Cancel</button></div>`;
@@ -1318,7 +1366,7 @@ function payForm(m) {
     <div class="label">How much</div><input id="bAmt" inputmode="decimal" value="${esc(f.amount || '')}" placeholder="0">
     ${f.isNew || f.month ? '' : `<div class="label">Use this amount for</div><select id="bScope"><option value="month">${esc(monthName(BM))} only</option><option value="all">Every month</option></select>
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Usually ${peso(f.usual)}. Pick “only” for a discount or a one-time change.</div>`}
-    <div class="label">What day it charges</div><input id="bDay" value="${esc(f.day)}" placeholder="Like 19, or 11 to 15">
+    <div class="label">What day it charges</div><select id="bDay">${dayOpts(f.day)}</select>
     <div class="label">How often</div><select id="bRep"><option value="">Every month</option><option value="${esc(f.month || BM)}" ${f.month ? 'selected' : ''}>Only in ${esc(monthName(f.month || BM))}</option></select>
     <div class="label">Pay from</div><select id="bFrom">${opt.map(o => `<option value="${esc(o[0])}" ${o[0] === f.from ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>
     <button class="btn" style="margin-top:14px" data-act="paySave">Save bill</button>
@@ -1973,6 +2021,7 @@ function bind(m) {
     if (t.dataset.bcok) { window.BCK[t.dataset.bcok] = 'ok'; return render(true); }
     if (t.dataset.bcdiff) { window.BCK[t.dataset.bcdiff] = 'diff'; return render(true); }
     if (t.dataset.bclog) return balGap(m, t.dataset.bclog, true);
+    if (t.dataset.askdue) return ASK[+t.dataset.askdue] && askDue(m, ASK[+t.dataset.askdue]);
     if (t.dataset.bcfix) return balGap(m, t.dataset.bcfix, false);
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
