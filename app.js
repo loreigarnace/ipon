@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.39.0';
+const VERSION = '1.39.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1551,14 +1551,19 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   document.body.appendChild(d); d.showModal(); $('#pyTitle', d).tabIndex = -1; $('#pyTitle', d).focus();
   fitSheet(d);
 }
-// What one person still owes, item by item. Paybacks clear the oldest charges first, so only what is still unpaid is listed
-// (a charge that is partly paid shows what is left of it).
+// What one person still owes, item by item, so only what is still unpaid is listed (a partly paid charge shows what is left of it).
+// A payback clears the charge it was for: same remark first, then the same amount. Anything left over clears the oldest charges.
 function oweLeft(x) {
-  const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
-  const charges = (x.opening > 0 ? [{ date: x.since, what: 'Owed from before', note: x.note, amount: x.opening, opening: true }] : [])
-    .concat(x.items.slice().reverse().filter(i => i.amount > 0).sort(byDate)); // items come newest first; same-day ones keep the sheet's order
-  let paid = x.items.filter(i => i.amount < 0).reduce((t, i) => t - i.amount, 0);
-  return charges.map(c => { const use = Math.min(paid, c.amount); paid -= use; return { ...c, left: Math.round((c.amount - use) * 100) / 100 }; }).filter(c => c.left > 0.004);
+  const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0, key = t => String(t || '').trim().toLowerCase();
+  const old = x.items.slice().reverse().sort(byDate); // items come newest first; same-day ones keep the sheet's order
+  const charges = (x.opening > 0 ? [{ date: x.since, what: 'Owed from before', note: x.note, amount: x.opening, opening: true }] : []).concat(old.filter(i => i.amount > 0)).map(c => ({ ...c, left: c.amount }));
+  const pays = old.filter(i => i.amount < 0).map(i => ({ date: i.date, note: key(i.note), rest: -i.amount }));
+  const use = (p, c) => { const v = Math.min(p.rest, c.left); p.rest = r2(p.rest - v); c.left = r2(c.left - v); };
+  const before = (p, c) => c.opening || c.date <= p.date;
+  pays.forEach(p => { if (p.note) charges.forEach(c => { if (!c.opening && key(c.note) === p.note && before(p, c)) use(p, c); }); });
+  pays.forEach(p => { const c = p.rest > 0 && charges.find(c => before(p, c) && Math.abs(c.left - p.rest) < 0.01); if (c) use(p, c); });
+  pays.forEach(p => charges.forEach(c => use(p, c)));
+  return charges.filter(c => c.left > 0.004);
 }
 let OWE = []; // the utang lines on screen, so a tap knows which one to open
 function oweBreakdown(x, off) {
