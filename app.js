@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.38.1';
+const VERSION = '1.38.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -462,7 +462,7 @@ function startBreath() {
       const dpr = Math.min(1.5, devicePixelRatio || 1), W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
       if (!W || !H) return;
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; buf.width = W; buf.height = H; bufFrom = null; }
-      if (from.tagName === 'VIDEO' || bufFrom !== from) { bctx.clearRect(0, 0, W, H); bctx.drawImage(from, 0, 0, W, H); bufFrom = from; }
+      if (from.tagName === 'VIDEO' || bufFrom !== from) { bctx.clearRect(0, 0, W, H); const q = Math.min(W, H); bctx.drawImage(from, (W - q) / 2, (H - q) / 2, q, q); bufFrom = from; }
       const b = breath(now) * soft; lag += (b - lag) * (1 - Math.exp(-dt / 220)); // the head follows a beat later
       ctx.clearRect(0, 0, W, H);
       const strip = H / N, hs = [];
@@ -1756,7 +1756,7 @@ async function guideSave(m) {
   if (g.rid) sendRefund(g.rest === 'wait' ? { action: 'refund_save', id: g.rid, item: g.note || 'Refund', amount: r2(g.due - pnum(g.amt)), who: g.who, since: g.since } : { action: 'refund_del', id: g.rid });
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (g.k === 'split') u.cat[g.cat] = (u.cat[g.cat] || 0) + 1; u.acct[g.acct] = (u.acct[g.acct] || 0) + 1; LS.set('usage', u);
   const d = document.getElementById('paySheet'); if (d) { d.close(); d.remove(); }
-  G = null; F = null; ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4';
+  G = null; F = null; ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4?2';
   toast((g.redo ? 'Fixed' : p.rows.length ? 'Logged' : 'Done') + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : '')); go('today');
 }
 async function olderDebt(name, amount) { // they paid more than what is listed: the rest was owed from before Ipon knew
@@ -2206,7 +2206,7 @@ function bind(m) {
       const amt = Math.round((+$('#srAmt').value || 0) * 100) / 100; if (!(amt > 0)) return toast('Check the total');
       ding(); S.lastAccount = $('#srAcct').value; saveSettings();
       await commitEntry({ out: amt, description: $('#srWhat').value.trim(), category: $('[data-scat="r"]').value, account: S.lastAccount, note: 'Scanned receipt' });
-      toast('Saved ' + peso(amt)); SC = { kind: 'receipt', text: '', res: null }; gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
+      toast('Saved ' + peso(amt)); SC = { kind: 'receipt', text: '', res: null }; gainXp(1); pendingClip = 'ipon/v02-happy.mp4?2'; return go('today');
     }
     if (act === 'ckSave') return ckSave(m);
     if (act === 'ckAgain') { SC = { kind: 'check', acct: SC.acct }; return render(); }
@@ -2218,7 +2218,7 @@ function bind(m) {
       scanKeep(); const rows = SC.res.filter(x => +x.amount > 0); if (!rows.length) return;
       ding(); S.lastAccount = $('#srAcct').value; saveSettings();
       for (const x of rows) await commitEntry({ out: Math.round(+x.amount * 100) / 100, description: x.what, category: x.category, account: S.lastAccount, note: 'Scanned list' });
-      toast('Added ' + rows.length + ' entries'); SC = { kind: 'list', text: '', res: null }; gainXp(rows.length); pendingClip = 'ipon/v02-happy.mp4'; return go('today');
+      toast('Added ' + rows.length + ' entries'); SC = { kind: 'list', text: '', res: null }; gainXp(rows.length); pendingClip = 'ipon/v02-happy.mp4?2'; return go('today');
     }
     if (act === 'save') { if (+F.amt > 0 && !F.edit) ding(); return saveEntry(m); }
     if (act === 'guide') { G = { k: '', step: '', total: F.amt, amt: F.amt, acct: F.acct, date: F.date, cat: '', note: $('#what') ? $('#what').value.trim() : '', ppl: [], me: true, part: {}, how: {}, into: {}, who: '', extra: '' }; return openGuide(); }
@@ -2234,7 +2234,7 @@ function bind(m) {
     if (act === 'intakeDone') return finishIntake(m);
     if (act === 'quiet') {
       if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
-      ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4'; toast('Logged a no-spend day. Ipon is proud.'); return render();
+      ding(); gainXp(1); pendingClip = 'ipon/v02-happy.mp4?2'; toast('Logged a no-spend day. Ipon is proud.'); return render();
     }
     if (t.dataset.credit) { const a = t.dataset.credit; S.credit = S.credit || m.lists.accounts.filter(isCredit); const i = S.credit.indexOf(a); if (i >= 0) S.credit.splice(i, 1); else S.credit.push(a); saveSettings(); return render(true); }
     if (t.dataset.setco) { const a = t.dataset.setco, on = SETCO.indexOf(a) < 0; SETCO = on ? SETCO.concat(a) : SETCO.filter(x => x !== a); t.classList.toggle('on', on); return t.setAttribute('aria-pressed', on); }
@@ -2340,7 +2340,7 @@ async function saveEntry(m) {
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
   if (F.type === "Mine" || !S.lastAccount) S.lastAccount = F.acct; saveSettings(); // paying for someone from Maya must not make Maya the default for your own spending
   toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : ''));
-  F = null; pendingClip = 'ipon/v02-happy.mp4'; gainXp(1);
+  F = null; pendingClip = 'ipon/v02-happy.mp4?2'; gainXp(1);
   if (S.partnerConn) setTimeout(sync, 500);
   go('today');
 }
@@ -2538,7 +2538,7 @@ function playIntro(again) {
   late = setTimeout(() => { if (play.hidden && v.readyState < 3) v.onerror(); }, 15000);
   INTRO = d; document.body.appendChild(d); d.showModal(); d.focus();
   const sw = navigator.serviceWorker && navigator.serviceWorker.controller; // iPhone can't play a video straight from the offline copy, so hand it the whole file
-  if (!sw) { v.src = 'ipon/intro.mp4?2'; start(); } else fetch('ipon/intro.mp4?2').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
+  if (!sw) { v.src = 'ipon/intro.mp4?3'; start(); } else fetch('ipon/intro.mp4?3').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
 }
 let TOUR = null, TOURASKED = false;
 function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks again next time

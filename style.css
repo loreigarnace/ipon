@@ -470,3 +470,7 @@ body.arrbot #screen { padding-bottom: 116px !important; } @media (max-height: 56
 .ivgo { position: absolute; left: 20px; right: 20px; bottom: calc(22px + env(safe-area-inset-bottom)); width: auto; animation: ivup .45s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes ivup { from { opacity: 0; transform: translateY(24px); } }
 @media (min-aspect-ratio: 3/5) { .ivbox { inset: 0 auto 0 50%; margin: auto 0; height: min(100%, 860px); aspect-ratio: 6/13; transform: translateX(-50%); border-radius: 30px; box-shadow: 0 24px 70px rgba(120, 66, 16, .2); } .ivb span { font-size: 13px; } .ivb { padding: 0 12px; } }
+
+/* Ipon in small rounded pictures: all of him, hair and feet, never cut by the corners */
+.mecard img[src*="ipon/"], .insthd > img { object-fit: contain; padding: 2px; background: #fff; }
+#tour .tb1 img { object-fit: contain; width: 46px; height: 46px; padding: 3px; background: #fff; }
