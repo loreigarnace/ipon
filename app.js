@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.38.0';
+const VERSION = '1.38.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1899,7 +1899,7 @@ function viewSettings(m) {
   </div>
   <h2>The app</h2>
   <div class="card list">
-  <button class="linkrow" data-act="intro">${icon(['amber', ico('ipon')])}<span class="grow">Meet Ipon<small>The intro video, 25 seconds</small></span></button>
+  <button class="linkrow" data-act="intro">${icon(['amber', ico('ipon')])}<span class="grow">Meet Ipon<small>The intro video, 26 seconds</small></span></button>
   <button class="linkrow" data-act="tour">${icon(['amber', ico('guide')])}<span class="grow">How to use Ipon<small>A tap-along guide, about a minute</small></span></button>
   ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
     ${bwField()}
@@ -2517,7 +2517,7 @@ async function introAsk() {
 }
 function playIntro(again) {
   if (INTRO || document.querySelector('dialog[open]')) return;
-  const d = document.createElement('dialog'); d.id = 'intro'; d.setAttribute('aria-label', 'Meet Ipon, a 25 second video');
+  const d = document.createElement('dialog'); d.id = 'intro'; d.setAttribute('aria-label', 'Meet Ipon, a 26 second video');
   d.innerHTML = `<div class="ivbox"><video playsinline webkit-playsinline preload="auto" poster="ipon/intro.jpg"></video>
     <div class="ivbar"><button class="ivb" data-iv="sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor"/><path class="ivoff" d="m16 9.500 5 5M21 9.500l-5 5" /><path class="ivon" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg><span>Tap for sound</span></button><button class="ivb" data-iv="skip">${again ? 'Close' : 'Skip'}</button></div>
     <button class="ivplay" data-iv="play" hidden aria-label="Play the video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.500v13l11-6.500z" fill="currentColor"/></svg></button>
@@ -2538,7 +2538,7 @@ function playIntro(again) {
   late = setTimeout(() => { if (play.hidden && v.readyState < 3) v.onerror(); }, 15000);
   INTRO = d; document.body.appendChild(d); d.showModal(); d.focus();
   const sw = navigator.serviceWorker && navigator.serviceWorker.controller; // iPhone can't play a video straight from the offline copy, so hand it the whole file
-  if (!sw) { v.src = 'ipon/intro.mp4'; start(); } else fetch('ipon/intro.mp4').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
+  if (!sw) { v.src = 'ipon/intro.mp4?2'; start(); } else fetch('ipon/intro.mp4?2').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
 }
 let TOUR = null, TOURASKED = false;
 function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks again next time
