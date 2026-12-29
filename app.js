@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.38.2';
+const VERSION = '1.39.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -16,7 +16,7 @@ const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b
 const niceDate = ymd => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
 
 const DEFAULT_LISTS = {
-  categories: ['Food & coffee', 'Groceries & stores', 'Rides & delivery', 'Shopping', 'Bills & utilities', 'Utang / loan payment', 'Health', 'Fun & travel', 'Gifts & occasions', 'Cash & other'],
+  categories: ['Food & coffee', 'Groceries & stores', 'Rides & delivery', 'Shopping', 'Bills & utilities', 'Home & repairs', 'Utang / loan payment', 'Health', 'Fun & travel', 'Gifts & occasions', 'Cash & other'],
   types: ['Mine', 'Family', 'Fronted', 'One-off', 'Payback', 'Income', 'Transfer'],
   people: ['Papa', 'Mom', 'Others'],
   accounts: ['Cash', 'GCash', 'Maya']
@@ -78,6 +78,7 @@ const GL = (() => {
     wallet: P('s', 'M6 7.5 14.6 3.6a2 2 0 0 1 2.8 1.7v3.2z') + R('b', 2.8, 6.7, 18.4, 13.8, 4) + R('a', 14.6, 11.3, 7.6, 4.6, 2.3),
     chart: R('s', 3.5, 12.5, 4.6, 8, 2) + R('b', 9.7, 8, 4.6, 12.5, 2) + R('a', 15.9, 3.5, 4.6, 17, 2),
     home: P('b', 'M10.2 3.5a2.8 2.8 0 0 1 3.6 0l6 5.2a3 3 0 0 1 1 2.2v6.9a3.2 3.2 0 0 1-3.2 3.2H6.4a3.2 3.2 0 0 1-3.2-3.2v-6.9a3 3 0 0 1 1-2.2z') + P('a', 'M12 17.6s-3.9-2.2-3.9-4.9a2.1 2.1 0 0 1 3.9-1 2.1 2.1 0 0 1 3.9 1c0 2.7-3.9 4.9-3.9 4.9z'),
+    tools: T('rotate(40 12 12)', R('a', 10.3, 9, 3.4, 13.2, 1.7) + P('b', 'M6.2 3.2h8.6c2.6 0 4.6 1.3 5.6 3.6.3.7-.4 1.3-1.1 1-1.3-.6-2.6-.7-3.9-.1V9a1.4 1.4 0 0 1-1.4 1.4H6.2A2.2 2.2 0 0 1 4 8.2V5.4a2.2 2.2 0 0 1 2.2-2.2z')),
     lock: P('B', 'M7.9 11V8.1a4.1 4.1 0 0 1 8.2 0V11') + R('b', 4.2, 10, 15.6, 11, 3.8) + C('a', 12, 14.7, 1.9) + P('A', 'M12 15.5v1.7'),
     calendar: P('B', 'M8 3.4v3M16 3.4v3') + R('b', 3.3, 5, 17.4, 15.8, 4) + P('K', 'M6.8 10.2h10.4') + R('a', 12.7, 13, 4.4, 4.2, 1.4),
     ipon: P('A', 'M12 7V2.8M8.9 7.6 7.2 4.3M15.1 7.6l1.7-3.3') + C('b', 12, 14, 7.5) + C('k', 9.3, 13.3, 1.2) + C('k', 14.7, 13.3, 1.2) + P('K', 'M10.4 16.5a2.2 2.2 0 0 0 3.2 0', ' style="stroke-width:1.5"'),
@@ -110,7 +111,7 @@ const GL = (() => {
   };
 })();
 const ico = k => `<svg class="gi" viewBox="0 0 24 24" aria-hidden="true">${GL[k]}</svg>`;
-const ICON = Object.fromEntries(Object.entries({ 'Food & coffee': 'food', 'Groceries & stores': 'basket', 'Rides & delivery': 'ride', Shopping: 'bag', Dogs: 'paw', 'Gifts & occasions': 'gift',
+const ICON = Object.fromEntries(Object.entries({ 'Food & coffee': 'food', 'Groceries & stores': 'basket', 'Rides & delivery': 'ride', Shopping: 'bag', Dogs: 'paw', 'Home & repairs': 'tools', 'Gifts & occasions': 'gift',
   'Fun & travel': 'ticket', 'Cash & other': 'cash', Subscriptions: 'subs', 'Phone & internet': 'wifi', 'Gym & fitness': 'gym', Health: 'health', 'Government & tax': 'gov', 'Bills & utilities': 'receipt', 'Utang / loan payment': 'loan', 'Loan or fronted': 'hand', 'Big one-off': 'gem' }).map(x => [x[0], ico(x[1])]));
 
 // ---------------- storage ----------------
@@ -121,6 +122,12 @@ const LS = {
 };
 let S = LS.get('settings', { mode: null, name: '', limit: 1000, familyBudget: 0, outfit: 'barong', lastAccount: '', lists: DEFAULT_LISTS });
 const saveSettings = () => { LS.set('settings', S); touchSafe(); };
+// Phones set up before "Home & repairs" existed get it once (delete it and it stays deleted). Sheet users get theirs from the sheet's Lists tab.
+if (S.mode === 'local' && !S.homeCat && S.lists && S.lists.categories) {
+  const c = S.lists.categories.slice(), at = c.indexOf('Bills & utilities');
+  if (c.indexOf('Home & repairs') < 0) c.splice(at < 0 ? c.length : at + 1, 0, 'Home & repairs');
+  S = { ...S, homeCat: 1, lists: { ...S.lists, categories: c } }; LS.set('settings', S);
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // ask the iPhone never to clear Ipon's storage
 // In sheet mode the name and family budget are also kept in the sheet, so they come back if the phone loses them.
 let profT = 0;
@@ -217,7 +224,7 @@ function dayStats(tx, from, to) {
 
 // ---------------- money maths (same rules as the sheet script) ----------------
 // everyday = what the daily limit is for; these categories have their own lines in the plan
-const PLANNED = { 'Utang / loan payment': 1, Subscriptions: 1, Dogs: 1, 'Gifts & occasions': 1, 'Government & tax': 1, 'Big one-off': 1 };
+const PLANNED = { 'Utang / loan payment': 1, Subscriptions: 1, Dogs: 1, 'Home & repairs': 1, 'Gifts & occasions': 1, 'Government & tax': 1, 'Big one-off': 1 };
 const JOB = 'AI job costs';
 const everyday = r => r.type === 'Mine' && !r.bill && !PLANNED[r.category] && r.category !== JOB;
 const ownSpend = r => (r.type === 'Mine' || r.type === 'Family' || r.type === 'One-off') && r.category !== JOB;
@@ -499,7 +506,7 @@ let INFROM = 'today'; // where Back on Insights goes
 let route = 'today', OPEN = {}; // which folded rows are open
 // Colours mean one thing everywhere: green = money you have or paid, red = bills due, blue = everyday, purple = plans and gifts, amber = company money and dogs, pink = family.
 const LOOK = { accts: ['green', ico('wallet')], spent: ['blue', ico('chart')], fam: ['pink', ico('home')], savings: ['green', ico('lock')], dates: ['blue', ico('calendar')], bal: ['green', ico('wallet')], profile: ['purple', ico('ipon')], sheet: ['green', ico('sheet')], remind: ['amber', ico('bell')], partner: ['pink', ico('heart')], lists: ['blue', ico('tag')], addplan: ['purple', ico('plus')], holds: ['purple', ico('calc')] };
-const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
+const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Home & repairs': 'green', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
 const secLook = n => /coming in/i.test(n) ? ['green', ico('income')] : /dog|pet/i.test(n) ? ['amber', ico('paw')] : /due|bill/i.test(n) ? ['red', ico('receipt')] : /everyday/i.test(n) ? ['blue', ico('food')] : ['purple', ico('gift')];
 const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>${l[2] ? `<i class="pen" aria-hidden="true">${ico('pen')}</i>` : ''}` : '';
 // Avatars: a name -> picture number, kept on this phone only.
@@ -1487,7 +1494,7 @@ function viewPay(m) {
   <p class="note">Tap the box when you pay one. Tap Edit to change the amount.</p>`;
 }
 // ---- paying a bill: ticking it asks for the details and logs it ----
-const PAYCAT = [[/^owed to|utang|\bloan\b/i, 'Utang / loan payment'], [/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
+const PAYCAT = [[/carpenter|karpintero|plumber|tubero|electrician|\bhandyman\b|\bmason\b|\bpintor\b|house\s*paint|home\s*improvement|(?:house|home|roof|aircon|bahay)\s*repair|renovat|\bhardware\b|\bsemento\b|\bcement\b|plywood|\byero\b|aircon\s*clean/i, 'Home & repairs'], [/^owed to|utang|\bloan\b/i, 'Utang / loan payment'], [/netflix|hbo|apple|adobe|coursera|canva|claude|google|spotify|youtube|shield/i, 'Subscriptions'], [/globe|smart|wifi|internet|phone|load/i, 'Phone & internet'], [/gym|fitness|coach|rod\b|pilates/i, 'Gym & fitness'], [/injection|medicine|doctor|dentist|dental/i, 'Health'],
   [/\bsss\b|pag-?ibig|philhealth|tax|\bbir\b/i, 'Government & tax'], [/dog|pooch|jooly|vet\b|groom/i, 'Dogs'], [/ticket|flight|hotel|airbnb/i, 'Fun & travel'], [/matcha|milk|coffee/i, 'Groceries & stores'], [/gift|christmas|raffle|tita|lechon|new year/i, 'Gifts & occasions']];
 function payCat(m, item, sec, from) {
   const has = c => m.lists.categories.find(x => x.toLowerCase() === c.toLowerCase());

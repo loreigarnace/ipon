@@ -3,6 +3,7 @@
 (function () {
   // Order matters: first matching rule wins, so specific rules come first.
   var RULES = [
+    ['Home & repairs', /carpenter|karpintero|plumber|tubero|electrician|\bhandyman\b|\bmason\b|\bpintor\b|house\s*paint|home\s*improvement|(?:house|home|roof|aircon|bahay)\s*repair|renovat|\bhardware\b|\bsemento\b|\bcement\b|plywood|\byero\b|aircon\s*clean/],
     ['Dogs', /dog\s*food|pedigree|\bvet\b|veterinar|\baso\b/],
     ['Phone & internet', /\bload\b|\bglobe\b|\bsmart\b|\bdito\b|\bpldt\b|wi-?fi|internet|\bgomo\b|\btnt\b/],
     ['Rides & delivery', /foodpanda|grab\s?food|\bgrab\b|angkas|\bmaxim\b|joyride|\bjeep|tricycle|\btrike\b|pamasahe|\btaxi\b|\bbus\b|\bgas\b|gasolina|petron|\bshell\b|caltex|delivery/],
