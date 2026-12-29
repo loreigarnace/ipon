@@ -344,7 +344,7 @@ img.bank { object-fit: cover; padding: 0; display: block; }
 .nl #screen:has(.forseg) .btn[data-act="save"] { margin-top: 6px; padding-top: 12px; padding-bottom: 12px; }
 .nl #screen .backseg { margin: 2px 0 6px; } .nl #screen .backseg button { padding: 6px; }
 /* "My treat" shows the switch and the categories, so the people heading steps aside */
-.nl #screen:has(.forseg):has(.backseg):has(.car) .pad .key { height: clamp(36px, 4.8vh, 50px); }
+.nl #screen:has(.forseg):has(.whos):has(.car) .pad .key { height: clamp(36px, 4.8vh, 50px); }
 @media (prefers-color-scheme: dark) {
 }
 
@@ -366,11 +366,11 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
 #paySheet.kb::after { content: ''; display: block; height: 10px; }
 .nl #screen:has(.forseg):not(:has(.whos)) .amount { font-size: clamp(40px, 6.8vh, 56px); padding: 4px 0 8px; } .nl #screen:has(.forseg):not(:has(.whos)) .pad .key { height: clamp(42px, 6.4vh, 58px); }
 /* My treat shows the most: people, the switch and the wheel */
-.nl #screen:has(.backseg):has(.car) .carhd { display: none; } .nl #screen:has(.backseg):has(.car) .who i { width: 38px; height: 38px; } .nl #screen:has(.backseg):has(.car) .car { padding-top: 6px; padding-bottom: 4px; }
-.nl #screen:has(.backseg):has(.car) .pad .key { height: clamp(34px, 4.6vh, 50px); } .nl #screen:has(.backseg):has(.car) .amount { font-size: 34px; }
+.nl #screen:has(.whos):has(.car) .carhd { margin: 0 2px; } .nl #screen:has(.whos):has(.car) .whosay { margin-bottom: 4px; } .nl #screen:has(.whos):has(.car) .who i { width: 38px; height: 38px; } .nl #screen:has(.whos):has(.car) .car { padding-top: 6px; padding-bottom: 4px; }
+.nl #screen:has(.whos):has(.car) .pad .key { height: clamp(34px, 4.6vh, 50px); } .nl #screen:has(.whos):has(.car) .amount { font-size: 32px; padding: 5px 0 3px; }
 #paySheet.kb #psHint { min-height: 0 !important; margin: 4px 4px 6px !important; } #paySheet.kb .nameface .ic { width: 44px; height: 44px; } #paySheet.kb .notes, #paySheet.kb #psName { padding: 10px 12px; min-height: 0; }
 .nl #screen:has(.forseg):not(:has(.whos)):has(.btn.good) .pad .key { height: clamp(38px, 5.4vh, 52px); } .nl #screen:has(.forseg):not(:has(.whos)):has(.btn.good) .amount { font-size: clamp(34px, 5.6vh, 46px); padding: 0 0 4px; }
-.nl #screen:has(.backseg):has(.car) .pad { gap: 4px; }
+.nl #screen:has(.whos):has(.car) .pad { gap: 4px; }
 /* 1.26 */
 .dot.face { overflow: hidden; border-radius: 50%; } .dot.face img { width: 100%; height: 100%; object-fit: contain; display: block; } .dot.face em { font-style: normal; font-weight: 700; font-size: 16px; }
 .nl #screen .whos { margin-left: -8px; margin-right: -8px; padding-left: 0; padding-right: 0; gap: 0; scroll-snap-type: x mandatory; } .nl #screen .whos:not(.wrap) .who { flex: 0 0 20%; scroll-snap-align: start; }

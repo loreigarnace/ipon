@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.33.1';
+const VERSION = '1.34.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -723,17 +723,17 @@ function askCat(m) { // every category at once
 let WHOX = 0;
 function whoStrip(m, isIn) { // "For me" unless you say otherwise; the people only show when it is for someone else
   const isP = WHO_TYPES.indexOf(F.type) >= 0, ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)); if (isP && F.who && ppl.indexOf(F.who) < 0) ppl.unshift(F.who);
-  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button><button data-for="them" class="${isP ? 'on' : ''}">${isIn ? 'Paid me back' : 'For someone else'}</button></div>`;
+  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button>${isIn ? '' : `<button data-for="family" class="${F.type === 'Family' ? 'on' : ''}">Family</button>`}<button data-for="them" class="${isP && F.type !== 'Family' ? 'on' : ''}">${isIn ? 'Paid me back' : "They'll repay"}</button></div>`;
   if (!isP) return seg;
   return seg + `<div class="whos" id="whos">${ppl.map(p => `<button class="who ${F.who === p ? 'on' : ''}" data-who="${esc(p)}" aria-pressed="${F.who === p}"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span></button>`).join('')}<button class="who" data-act="newPerson"><i class="plus">＋</i><span>Add</span></button></div>`;
 }
 function whoPanel(m, isIn) { // says plainly what the entry does to what they owe
   if (WHO_TYPES.indexOf(F.type) < 0) return '';
+  if (F.type === 'Family') return `<p class="whosay">${F.who ? `For ${esc(F.who)}. Nobody owes you.` : 'Tap who it was for, or skip it.'}</p>`;
   if (!F.who) return `<p class="whosay">${isIn ? 'Who paid you?' : 'Who was it for?'} Tap them above.</p>`;
   const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === F.who), n = esc(F.who), owes = x && x.owes > 0.005 ? x.owes : 0, from = isIn && !F.edit && x && paidFrom(x);
-  const seg = isIn ? '' : `<div class="seg backseg"><button data-back="Fronted" class="${F.type === 'Fronted' ? 'on' : ''}">They'll pay me back</button><button data-back="Family" class="${F.type === 'Family' ? 'on' : ''}">My treat</button></div>`;
-  const say = F.type === 'Family' ? '' : isIn ? (owes ? `${n} owes you <b>${peso(owes)}</b>.${from && from === F.acct ? ` You paid from ${esc(from)}, so it goes back there.` : ' This comes off it.'}` : `Nothing is listed for ${n}, so this settles an older debt.`) : owes ? `${n} already owes you <b>${peso(owes)}</b>. This adds to it.` : `This goes on what ${n} owes you.`;
-  return seg + (say ? `<p class="whosay">${say}</p>` : '');
+  const say = isIn ? (owes ? `${n} owes you <b>${peso(owes)}</b>.${from && from === F.acct ? ` You paid from ${esc(from)}, so it goes back there.` : ' This comes off it.'}` : `Nothing is listed for ${n}, so this settles an older debt.`) : owes ? `${n} already owes you <b>${peso(owes)}</b>. This adds to it.` : `This goes on what ${n} owes you.`;
+  return `<p class="whosay">${say}</p>`;
 }
 const paidFrom = x => { const c = x.items ? oweLeft(x).find(i => !i.opening) : null; return c && c.account && !isCredit(c.account) ? c.account : ''; }; // the account their oldest unpaid charge came out of
 function backInto(m) { // a payback goes back to the account the money came from, unless you picked one
@@ -1977,12 +1977,12 @@ function bind(m) {
     if (t.id === 'stage' || t.closest('#stage')) return;
     if (t.dataset.key) return key(t.dataset.key);
     if (t.dataset.chip) { const g = t.dataset.chip, v = t.dataset.v; F[g] = F[g] === v && g === 'who' ? '' : v; if (g === 'type' && WHO_TYPES.indexOf(v) < 0) F.who = ''; F.what = $('#what') ? $('#what').value : F.what; return render(); }
-    if (t.dataset.for || t.dataset.who !== undefined || t.dataset.back) {
-      const inn = IN_TYPES.indexOf(F.type) >= 0, kept = LS.get('whoType', {}); F.what = $('#what') ? $('#what').value : F.what; WHOX = $('#whos') ? $('#whos').scrollLeft : 0;
-      if (t.dataset.back) { F.type = t.dataset.back; if (F.who) { kept[F.who] = F.type; LS.set('whoType', kept); } }
-      else if (t.dataset.for === 'me') { F.type = inn ? 'Income' : 'Mine'; F.who = ''; if (NOT_SPEND.test(F.cat) !== inn) F.cat = ''; }
-      else if (t.dataset.for) { if (WHO_TYPES.indexOf(F.type) < 0) { F.type = inn ? 'Payback' : 'Fronted'; F.who = ''; } }
-      else { F.who = t.dataset.who; F.type = inn ? 'Payback' : kept[F.who] || 'Fronted'; }
+    if (t.dataset.for || t.dataset.who !== undefined ) {
+      const inn = IN_TYPES.indexOf(F.type) >= 0, fam = F.type === 'Family'; F.what = $('#what') ? $('#what').value : F.what; WHOX = $('#whos') ? $('#whos').scrollLeft : 0;
+      if (t.dataset.for === 'me') { F.type = inn ? 'Income' : 'Mine'; F.who = ''; if (NOT_SPEND.test(F.cat) !== inn) F.cat = ''; }
+      else if (t.dataset.for === 'family') { F.type = 'Family'; if (NOT_SPEND.test(F.cat)) F.cat = ''; } // the person stays, but is optional
+      else if (t.dataset.for) { if (WHO_TYPES.indexOf(F.type) < 0 || fam) F.type = inn ? 'Payback' : 'Fronted'; }
+      else { F.who = fam && F.who === t.dataset.who ? '' : t.dataset.who; F.type = inn ? 'Payback' : fam ? 'Family' : 'Fronted'; }
       backInto(m); return render();
     }
     if (t.dataset.paid) { F = { ...newForm(m), type: 'Payback', who: t.dataset.paid }; WHOX = 1e5; backInto(m); return go('log'); }
@@ -2124,7 +2124,7 @@ function bind(m) {
       const item = $('#pItem').value.trim(), amount = +$('#pAmt').value || 0; if (!item) return;
       await dbPut('plan', { id: uid(), item, amount, section: $('#pSec').value.trim() || 'Plan', paid: false, made: Date.now() }); return render(true);
     }
-    if (act === 'newPerson') return newPerson(m, name => { if (route !== 'log' || !F) return render(true); const inn = IN_TYPES.indexOf(F.type) >= 0; F.what = $('#what') ? $('#what').value : F.what; F.who = name; F.type = inn ? 'Payback' : 'Fronted'; WHOX = 1e5; backInto(m); render(); });
+    if (act === 'newPerson') return newPerson(m, name => { if (route !== 'log' || !F) return render(true); const inn = IN_TYPES.indexOf(F.type) >= 0; F.what = $('#what') ? $('#what').value : F.what; F.who = name; F.type = inn ? 'Payback' : F.type === 'Family' ? 'Family' : 'Fronted'; WHOX = 1e5; backInto(m); render(); });
     if (act === 'allCats') return CAR && askCat(m);
     if (act === 'addPerson') return askPerson(m);
     if (act === 'addOwed') {
@@ -2157,7 +2157,7 @@ async function saveEntry(m) {
   const cat = isIn ? (F.type === 'Payback' ? 'Payback' : F.cat || 'Other income') : F.type === 'Transfer' ? '' : F.type === 'Fronted' ? 'Loan or fronted' : F.cat;
   if (!isIn && F.type !== 'Transfer' && F.type !== 'Fronted' && !F.cat) return toast('Pick what it was first');
   if (F.type === 'Transfer' && (!F.who || F.who === F.acct)) return toast('Pick the account it went to');
-  if (WHO_TYPES.indexOf(F.type) >= 0 && !F.who && !F.edit) return toast(isIn ? 'Tap who paid you first' : 'Tap who it was for first');
+  if (WHO_TYPES.indexOf(F.type) >= 0 && F.type !== 'Family' && !F.who && !F.edit) return toast(isIn ? 'Tap who paid you first' : 'Tap who it was for first');
   const who = WHO_TYPES.indexOf(F.type) >= 0 || F.type === 'Transfer' ? F.who : '';
   const label = F.type === 'Transfer' ? (who ? (isCredit(who) ? 'Paid ' + who : 'Moved to ' + who) : 'Moved to another account') : F.type === 'Fronted' ? 'Paid for ' + (who || 'someone') : F.type === 'Payback' ? 'Paid back by ' + (who || 'someone') : cat;
   const entry = { date: F.date, account: F.acct, description: label || F.type, in: isIn ? amount : '', out: isIn ? '' : amount, category: cat, type: F.type, who, note: F.what };
