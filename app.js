@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.36.1';
+const VERSION = '1.36.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1982,6 +1982,7 @@ let INSTALL = null, STAYWEB = false;
 if (typeof addEventListener === 'function') addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; if (!S.mode) renderWelcome(); });
 const SHARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3.5M8 7l4-4 4 4M7 10.5H5.5v10h13v-10H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', PLUSBOX = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM12 8.5v7M8.5 12h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></g></svg>', VDOTS = DOTS.replace('<g ', '<g transform="rotate(90 12 12)" '), DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9.5 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const PAGEBTN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7.5h14M5 12h14M5 16.5h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 // What to tap depends on the browser. play = the pretend phone, real = the short list after it, where = the corner the real button is in ('' when it moves around)
 function installSteps(ua, ios, droid, canPrompt) {
   if (/FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|Orca-Android|\bLine\/|TikTok|musical_ly|Bytedance|Viber|Snapchat|Twitter|LinkedInApp|\bGSA\//i.test(ua) || (ios && !/Safari\//.test(ua)) || (droid && /; ?wv\)/.test(ua)))
@@ -1990,20 +1991,21 @@ function installSteps(ua, ios, droid, canPrompt) {
   if (droid && canPrompt) return { kind: 'prompt', real: [] };
   const last = ['', 'Tap Add, then open Ipon there', ''], home = ['home', 'There I am! Tap me', 'Open me from here every time.'];
   if (droid) return { kind: 'droid', where: 'tr', play: [['bar', 'Tap the three dots', ''], ['menu', 'Tap Add to Home screen', 'It may say Install app.'], ['card', 'Tap Install', 'It may say Add.'], home], real: [[VDOTS, 'Tap the three dots', ''], [PLUSBOX, 'Add to Home screen', ''], ['', 'Tap Install, then open Ipon there', '']] };
-  const other = /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/.test(ua), v = +(/Version\/(\d+)/.exec(ua) || [])[1] || 0, pad = !/iPhone|iPod/.test(ua), dots = !other && !pad && v >= 26, more = dots || other || pad;
+  const other = /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/.test(ua), v = +(/Version\/(\d+)/.exec(ua) || [])[1] || 0, pad = !/iPhone|iPod/.test(ua), dots = !other && !pad && v >= 26, left = dots && v >= 27, // Safari 27 moved Share into the Page Menu, left of the address
+     more = dots || other || pad;
   const add = ['list', 'Tap Add to Home Screen', 'On your phone, scroll down to find it.'], view = ['sheet', 'Tap View More', 'It opens the longer list.'], ok = ['add', 'Tap Add', dots ? 'Keep Open as Web App on.' : 'It is at the top right.'];
-  const find = dots ? 'Beside the address. See Share already? Tap that.' : other && !/CriOS/.test(ua) ? 'By the address, or inside the menu.' : '';
-  return { kind: 'ios', bar: other ? 'tl' : pad ? 'tr' : dots ? 'br' : 'bc', where: /CriOS/.test(ua) ? 'tl' : other || v >= 27 ? '' : pad ? 'tr' : dots ? 'br' : 'bc',
-    play: [['bar', dots ? 'Tap the three dots' : 'Tap Share', ''], ...(dots ? [['share', 'Now tap Share', '']] : []), ...(more ? [view] : []), add, ok, home],
-    real: [dots ? [DOTS, 'Tap the dots, then Share', find] : [SHARE, 'Tap Share', find], ...(more ? [[DOWN, 'Tap View More', '']] : []), [PLUSBOX, 'Add to Home Screen', 'Scroll down to find it.'], last] };
+  const find = dots ? `${left ? 'Left of' : 'Beside'} the address. See Share already? Tap that.` : other && !/CriOS/.test(ua) ? 'By the address, or inside the menu.' : '';
+  return { kind: 'ios', bar: other ? 'tl' : pad ? 'tr' : left ? 'bl' : dots ? 'br' : 'bc', where: /CriOS/.test(ua) ? 'tl' : other ? '' : pad ? 'tr' : left ? 'bl' : dots ? 'br' : 'bc',
+    play: [['bar', left ? 'Tap the page button' : dots ? 'Tap the three dots' : 'Tap Share', ''], ...(dots ? [['share', 'Now tap Share', '']] : []), ...(more ? [view] : []), add, ok, home],
+    real: [left ? [PAGEBTN, 'Tap this, then Share', find] : dots ? [DOTS, 'Tap the dots, then Share', find] : [SHARE, 'Tap Share', find], ...(more ? [[DOWN, 'Tap View More', '']] : []), [PLUSBOX, 'Add to Home Screen', 'Scroll down to find it.'], last] };
 }
 let PF_AT = 0;
 function phoneHtml(g, what) { // a pretend phone with one glowing button, in the place the real one is
   const hot = (x, c, l) => `<button class="pfhot ${c || ''}" data-act="pf"${l ? ` aria-label="${l}"` : ''}>${x}</button>`, gh = x => `<span class="pfgh">${x}</span>`, ln = x => `<span class="pfln">${x}</span>`, me = '<img src="icons/icon-180.png" alt="">';
   const at = g.kind === 'droid' ? 'tr' : g.bar, b = (icon, l, on) => on ? hot(icon, 'sq', l) : gh(icon), first = what === 'bar', adr = '<em>ipon</em>';
-  const bar = `<div class="pfbar">${at === 'tl' ? b(SHARE, 'Share', first) + adr + gh(DOTS) : at === 'tr' ? adr + b(g.kind === 'droid' ? VDOTS : SHARE, g.kind === 'droid' ? 'Three dots menu' : 'Share', first) : at === 'br' ? gh('‹') + adr + b(DOTS, 'Three dots menu', first) : gh('‹') + gh('›') + b(SHARE, 'Share', first) + gh('▢') + gh('❐')}</div>`;
+  const bar = `<div class="pfbar">${at === 'tl' ? b(SHARE, 'Share', first) + adr + gh(DOTS) : at === 'tr' ? adr + b(g.kind === 'droid' ? VDOTS : SHARE, g.kind === 'droid' ? 'Three dots menu' : 'Share', first) : at === 'bl' ? b(PAGEBTN, 'Page menu', first) + adr + gh('❐') : at === 'br' ? gh('‹') + adr + b(DOTS, 'Three dots menu', first) : gh('‹') + gh('›') + b(SHARE, 'Share', first) + gh('▢') + gh('❐')}</div>`;
   const page = '<div class="pfpg"><b>Ipon</b><i style="width:58%"></i><i style="width:80%"></i><s></s></div>', top = at[0] === 't', ring = (x, l) => `<span class="pfc"><i>${x}</i>${l}</span>`;
-  const over = { share: () => `<div class="pfmn br">${hot('Share' + SHARE)}${ln('Add Bookmark')}${ln('Find on Page')}</div>`,
+  const over = { share: () => `<div class="pfmn ${at}">${hot('Share' + SHARE)}${ln('Add Bookmark')}${ln('Find on Page')}</div>`,
     menu: () => `<div class="pfmn tr">${ln('New tab')}${ln('Bookmarks')}${hot('Add to Home screen')}${ln('Settings')}</div>`,
     card: () => `<div class="pfmn mid"><p>${me}<b>Ipon</b></p>${hot('Install', 'ctr')}</div>`,
     sheet: () => `<div class="pfmn sh"><p>${me}<b>Ipon</b></p><div class="pfcs">${ring('❐', 'Copy')}${ring('▭', 'Send')}${ring('☰', 'Reading List')}<span class="pfc">${hot(DOWN, 'sq', 'View More')}View More</span></div></div>`,
