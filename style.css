@@ -454,3 +454,19 @@ body.arrbot #screen { padding-bottom: 116px !important; } @media (max-height: 56
 .gopt i { display: grid; place-items: center; } .chip.on .gi { --gia: #fff; }
 .logtop .chip.icon { font-size: 16px; font-weight: 600; } .logtop .chip.icon .gi { width: 1.5em; height: 1.5em; }
 .ring .re .gi { width: 1.12em; height: 1.12em; } .ring .re { color: #4a3728; } @media (prefers-color-scheme: dark) { .ring .re { color: var(--ink); } }
+
+/* ---- intro video ---- */
+#intro { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #fdf0e2; color: #2a241d; overflow: hidden; outline: 0; }
+#intro::backdrop { background: #fdf0e2; }
+.ivbox { position: absolute; inset: 0; overflow: hidden; }
+.ivbox video { width: 100%; height: 100%; object-fit: cover; display: block; background: #fdf0e2; }
+.ivbar { position: absolute; left: 14px; right: 14px; top: calc(12px + env(safe-area-inset-top)); display: flex; justify-content: space-between; }
+.ivbar[hidden], .ivgo[hidden], .ivplay[hidden] { display: none; }
+.ivb { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 16px; border-radius: 22px; background: rgba(255, 255, 255, .86); color: #2a241d; font-size: 15px; font-weight: 650; box-shadow: 0 4px 16px rgba(120, 66, 16, .12); }
+.ivb svg { width: 20px; height: 20px; } .ivb path:not([fill]) { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.ivb .ivon, .ivb.on .ivoff { display: none; } .ivb.on .ivon { display: inline; }
+.ivplay { position: absolute; left: 50%; top: 50%; width: 84px; height: 84px; margin: -42px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; box-shadow: 0 12px 30px rgba(240, 138, 44, .4); }
+.ivplay svg { width: 42px; height: 42px; }
+.ivgo { position: absolute; left: 20px; right: 20px; bottom: calc(22px + env(safe-area-inset-bottom)); width: auto; animation: ivup .45s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes ivup { from { opacity: 0; transform: translateY(24px); } }
+@media (min-aspect-ratio: 3/5) { .ivbox { inset: 0 auto 0 50%; margin: auto 0; height: min(100%, 860px); aspect-ratio: 6/13; transform: translateX(-50%); border-radius: 30px; box-shadow: 0 24px 70px rgba(120, 66, 16, .2); } .ivb span { font-size: 13px; } .ivb { padding: 0 12px; } }

@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.37.0';
+const VERSION = '1.38.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -34,7 +34,8 @@ function bwField() {
 const bwOpen = () => S.breadwinner !== true && S.breadwinner !== false; // not answered yet, whatever else this phone remembers about setup
 let BWASKED = false;
 function bwAsk() { // pops up on Home once each time Ipon opens, until it is answered. The card stays under it
-  if (TOUR) return; // never over the guide
+  if (TOUR || INTRO) return; // never over the guide or the video
+  if (!S.intro && route === 'today' && S.mode) return introAsk();
   if (BWASKED || !bwOpen()) return tourAsk();
   if (!S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
   BWASKED = true;
@@ -1898,6 +1899,7 @@ function viewSettings(m) {
   </div>
   <h2>The app</h2>
   <div class="card list">
+  <button class="linkrow" data-act="intro">${icon(['amber', ico('ipon')])}<span class="grow">Meet Ipon<small>The intro video, 25 seconds</small></span></button>
   <button class="linkrow" data-act="tour">${icon(['amber', ico('guide')])}<span class="grow">How to use Ipon<small>A tap-along guide, about a minute</small></span></button>
   ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
     ${bwField()}
@@ -2225,6 +2227,7 @@ function bind(m) {
     if (act === 'deleteEntry') return deleteEdit(F.edit);
     if (act === 'fixSplit') { const s = splitOf(F.edit); if (!s) return; G = { ...JSON.parse(JSON.stringify(s.g)), step: 'total', touched: true, redo: s.ids }; return openGuide(); }
     if (act === 'tour') return startTour();
+    if (act === 'intro') return playIntro(true);
     if (act === 'refundNew') return refundForm(m, {});
     if (act === 'saveBal') return saveBalances(m);
     if (act === 'istNext' || act === 'istBack') return intakeGo(act === 'istNext' ? 1 : -1, m);
@@ -2502,6 +2505,41 @@ function toTop() { window.scrollTo({ top: 0, behavior: matchMedia('(prefers-redu
 
 // ---------------- how-to guide ----------------
 // Runs on the real screens: it lights up one real button at a time and waits for the tap. Everything else is covered, and the practice entry is never saved.
+// The intro video: once for everybody, the first time they open this version. New people see it before setup. Me > Meet Ipon plays it again.
+let INTRO = null, INTROASKED = false;
+const SEENBOX = 'iponseen'; // Safari and the Home Screen icon keep separate settings on iPhone, but can share this box, so it does not play twice. Holds only "seen".
+async function introAsk() {
+  if (S.intro || INTRO || INTROASKED || TOUR || document.querySelector('dialog[open]')) return;
+  INTROASKED = true;
+  const seen = !S.mode && window.caches ? await Promise.race([caches.match('intro-seen', { cacheName: SEENBOX }).catch(() => null), new Promise(ok => setTimeout(ok, 400))]) : null;
+  if (seen || matchMedia('(prefers-reduced-motion: reduce)').matches) { S.intro = 1; saveSettings(); if (S.mode) setTimeout(bwAsk, 300); return; }
+  playIntro();
+}
+function playIntro(again) {
+  if (INTRO || document.querySelector('dialog[open]')) return;
+  const d = document.createElement('dialog'); d.id = 'intro'; d.setAttribute('aria-label', 'Meet Ipon, a 25 second video');
+  d.innerHTML = `<div class="ivbox"><video playsinline webkit-playsinline preload="auto" poster="ipon/intro.jpg"></video>
+    <div class="ivbar"><button class="ivb" data-iv="sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor"/><path class="ivoff" d="m16 9.500 5 5M21 9.500l-5 5" /><path class="ivon" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg><span>Tap for sound</span></button><button class="ivb" data-iv="skip">${again ? 'Close' : 'Skip'}</button></div>
+    <button class="ivplay" data-iv="play" hidden aria-label="Play the video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.500v13l11-6.500z" fill="currentColor"/></svg></button>
+    <button class="btn ivgo" data-iv="done" hidden>${again ? 'Done' : S.mode ? 'Open my Ipon' : 'Get started'}</button></div>`;
+  const v = $('video', d), play = $('.ivplay', d), snd = $('[data-iv="sound"]', d), go = $('.ivgo', d);
+  let url = '', late = 0; v.muted = true; v.setAttribute('muted', '');
+  const sound = on => { v.muted = !on; if (on) v.volume = 1; snd.classList.toggle('on', on); $('span', snd).textContent = on ? 'Sound on' : 'Tap for sound'; };
+  const end = keep => { // keep = it never got to play, so try again next time
+    if (INTRO !== d) return; INTRO = null; clearTimeout(late); v.pause(); v.removeAttribute('src'); v.load(); if (url) URL.revokeObjectURL(url);
+    if (!keep && !S.intro) { S.intro = 1; saveSettings(); if (window.caches) caches.open(SEENBOX).then(c => c.put('intro-seen', new Response('1'))).catch(() => {}); }
+    if (d.open) d.close(); d.remove(); if (!again && S.mode) setTimeout(bwAsk, 600);
+  };
+  const start = () => v.play().then(() => { play.hidden = true; }).catch(() => { if (INTRO === d && !v.error) play.hidden = false; }); // Low Power Mode blocks autoplay: show a Play button
+  d.onclick = e => { const b = e.target.closest('[data-iv]'); if (!b) return; const k = b.dataset.iv; if (k === 'sound') { sound(v.muted); if (v.paused && !v.ended) start(); } else if (k === 'play') { sound(true); start(); } else end(); };
+  d.addEventListener('cancel', e => { e.preventDefault(); end(); });
+  v.onplaying = () => clearTimeout(late); v.onended = () => { go.hidden = false; $('.ivbar', d).hidden = true; go.focus({ preventScroll: true }); };
+  v.onerror = () => { if (INTRO !== d || !v.getAttribute('src')) return; if (again) toast('The video needs internet the first time'); end(true); };
+  late = setTimeout(() => { if (play.hidden && v.readyState < 3) v.onerror(); }, 15000);
+  INTRO = d; document.body.appendChild(d); d.showModal(); d.focus();
+  const sw = navigator.serviceWorker && navigator.serviceWorker.controller; // iPhone can't play a video straight from the offline copy, so hand it the whole file
+  if (!sw) { v.src = 'ipon/intro.mp4'; start(); } else fetch('ipon/intro.mp4').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
+}
 let TOUR = null, TOURASKED = false;
 function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks again next time
   if (TOURASKED || TOUR || S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
@@ -2619,6 +2657,6 @@ if (S.mode && S.profileDone === undefined && !S.setup) { S.profileDone = true; s
 if (location.hash === '#check') { SC = { kind: 'check', acct: S.lastAccount }; location.hash = '#scan'; }
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
 if (S.mode && S.setup && !S.profileDone) route = 'intake';
-render(); sync(); lookForRecords(); touchSafe(); setTimeout(bwAsk, 900);
+render(); sync(); lookForRecords(); touchSafe(); if (!S.mode || (route === 'today' && !S.intro)) introAsk(); setTimeout(bwAsk, 900);
 addEventListener('keydown', e => { if (e.key === 'Tab') document.documentElement.classList.add('keys'); }); // outlines only for people using a real keyboard
 addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
