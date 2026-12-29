@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.36.0';
+const VERSION = '1.36.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1981,27 +1981,56 @@ const installed = () => !!navigator.standalone || matchMedia('(display-mode: sta
 let INSTALL = null, STAYWEB = false;
 if (typeof addEventListener === 'function') addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; if (!S.mode) renderWelcome(); });
 const SHARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3.5M8 7l4-4 4 4M7 10.5H5.5v10h13v-10H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', PLUSBOX = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM12 8.5v7M8.5 12h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-function installSteps(ua, ios, droid, canPrompt) { // what to tap depends on the browser
-  const last = ['<img src="icons/icon-180.png" alt="">', 'Open <b>Ipon</b> from your Home Screen', 'Close this page. We set you up there.'], add = [PLUSBOX, 'Tap <b>Add to Home Screen</b>', "Don't see it? Scroll down, or tap View More."], ok = ['✓', 'Tap <b>Add</b>', 'It is at the top right.'];
-  if (/FBAN|FBAV|FB_IAB|Instagram|Messenger|\bLine\/|TikTok|musical_ly|Snapchat|Twitter/i.test(ua)) return { kind: 'inapp', steps: [['⋯', 'Tap the <b>menu</b> (⋯ or ⋮)', 'It is in a corner of this screen.'], ['↗', `Tap <b>Open in ${ios ? 'Safari or browser' : 'Chrome or browser'}</b>`, 'Ipon cannot be added from inside this app.']] };
-  if (ios && /CriOS|FxiOS|EdgiOS/.test(ua)) return { kind: 'ios', steps: [[SHARE, 'Tap <b>Share</b>', 'It is by the address, or inside the menu.'], add, ok, last] };
-  if (ios) return { kind: 'ios', steps: [...(+(ua.match(/Version\/(\d+)/) || [])[1] >= 26 ? [['⋯', 'Tap <b>⋯</b> beside the address', 'If you already see Share, skip this.']] : []), [SHARE, 'Tap <b>Share</b>', 'The square with an arrow pointing up.'], add, ok, last] };
-  if (droid && canPrompt) return { kind: 'prompt', steps: [['↓', 'Tap <b>Install Ipon</b> below', 'Then tap Install.'], last] };
-  if (droid) return { kind: 'droid', steps: [['⋮', 'Tap <b>⋮</b> at the top right', "This is your browser's menu."], [PLUSBOX, 'Tap <b>Add to Home screen</b>', 'It may say Install app.'], last] };
-  return null;
+const DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></g></svg>', VDOTS = DOTS.replace('<g ', '<g transform="rotate(90 12 12)" '), DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9.5 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// What to tap depends on the browser. play = the pretend phone, real = the short list after it, where = the corner the real button is in ('' when it moves around)
+function installSteps(ua, ios, droid, canPrompt) {
+  if (/FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|Orca-Android|\bLine\/|TikTok|musical_ly|Bytedance|Viber|Snapchat|Twitter|LinkedInApp|\bGSA\//i.test(ua) || (ios && !/Safari\//.test(ua)) || (droid && /; ?wv\)/.test(ua)))
+    return { kind: 'inapp', real: [[DOTS, 'Tap the menu', 'Look in a corner of this screen.'], ['↗', `Tap Open in ${ios ? 'Safari' : 'Chrome'}`, 'It may say Open in browser.']] };
+  if (!ios && !droid) return null;
+  if (droid && canPrompt) return { kind: 'prompt', real: [] };
+  const last = ['', 'Tap Add, then open Ipon there', ''], home = ['home', 'There I am! Tap me', 'Open me from here every time.'];
+  if (droid) return { kind: 'droid', where: 'tr', play: [['bar', 'Tap the three dots', ''], ['menu', 'Tap Add to Home screen', 'It may say Install app.'], ['card', 'Tap Install', 'It may say Add.'], home], real: [[VDOTS, 'Tap the three dots', ''], [PLUSBOX, 'Add to Home screen', ''], ['', 'Tap Install, then open Ipon there', '']] };
+  const other = /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/.test(ua), v = +(/Version\/(\d+)/.exec(ua) || [])[1] || 0, pad = !/iPhone|iPod/.test(ua), dots = !other && !pad && v >= 26, more = dots || other || pad;
+  const add = ['list', 'Tap Add to Home Screen', 'On your phone, scroll down to find it.'], view = ['sheet', 'Tap View More', 'It opens the longer list.'], ok = ['add', 'Tap Add', dots ? 'Keep Open as Web App on.' : 'It is at the top right.'];
+  const find = dots ? 'Beside the address. See Share already? Tap that.' : other && !/CriOS/.test(ua) ? 'By the address, or inside the menu.' : '';
+  return { kind: 'ios', bar: other ? 'tl' : pad ? 'tr' : dots ? 'br' : 'bc', where: /CriOS/.test(ua) ? 'tl' : other || v >= 27 ? '' : pad ? 'tr' : dots ? 'br' : 'bc',
+    play: [['bar', dots ? 'Tap the three dots' : 'Tap Share', ''], ...(dots ? [['share', 'Now tap Share', '']] : []), ...(more ? [view] : []), add, ok, home],
+    real: [dots ? [DOTS, 'Tap the dots, then Share', find] : [SHARE, 'Tap Share', find], ...(more ? [[DOWN, 'Tap View More', '']] : []), [PLUSBOX, 'Add to Home Screen', 'Scroll down to find it.'], last] };
+}
+let PF_AT = 0;
+function phoneHtml(g, what) { // a pretend phone with one glowing button, in the place the real one is
+  const hot = (x, c, l) => `<button class="pfhot ${c || ''}" data-act="pf"${l ? ` aria-label="${l}"` : ''}>${x}</button>`, gh = x => `<span class="pfgh">${x}</span>`, ln = x => `<span class="pfln">${x}</span>`, me = '<img src="icons/icon-180.png" alt="">';
+  const at = g.kind === 'droid' ? 'tr' : g.bar, b = (icon, l, on) => on ? hot(icon, 'sq', l) : gh(icon), first = what === 'bar', adr = '<em>ipon</em>';
+  const bar = `<div class="pfbar">${at === 'tl' ? b(SHARE, 'Share', first) + adr + gh(DOTS) : at === 'tr' ? adr + b(g.kind === 'droid' ? VDOTS : SHARE, g.kind === 'droid' ? 'Three dots menu' : 'Share', first) : at === 'br' ? gh('‹') + adr + b(DOTS, 'Three dots menu', first) : gh('‹') + gh('›') + b(SHARE, 'Share', first) + gh('▢') + gh('❐')}</div>`;
+  const page = '<div class="pfpg"><b>Ipon</b><i style="width:58%"></i><i style="width:80%"></i><s></s></div>', top = at[0] === 't', ring = (x, l) => `<span class="pfc"><i>${x}</i>${l}</span>`;
+  const over = { share: () => `<div class="pfmn br">${hot('Share' + SHARE)}${ln('Add Bookmark')}${ln('Find on Page')}</div>`,
+    menu: () => `<div class="pfmn tr">${ln('New tab')}${ln('Bookmarks')}${hot('Add to Home screen')}${ln('Settings')}</div>`,
+    card: () => `<div class="pfmn mid"><p>${me}<b>Ipon</b></p>${hot('Install', 'ctr')}</div>`,
+    sheet: () => `<div class="pfmn sh"><p>${me}<b>Ipon</b></p><div class="pfcs">${ring('❐', 'Copy')}${ring('▭', 'Send')}${ring('☰', 'Reading List')}<span class="pfc">${hot(DOWN, 'sq', 'View More')}View More</span></div></div>`,
+    list: () => `<div class="pfmn sh">${ln('Add to Bookmarks')}${ln('Find in Page')}${ln('Print')}${hot('Add to Home Screen' + PLUSBOX)}</div>`,
+    add: () => `<div class="pfmn sh"><div class="row">${gh('Cancel')}${hot('Add')}</div><p>${me}<b>Ipon</b></p></div>` };
+  if (what === 'home') return `<div class="pf home">${'<i></i>'.repeat(5)}${hot(me + '<b>Ipon</b>', 'ap')}<i></i><i></i></div>`;
+  return `<div class="pf">${top ? bar : ''}${page}${top ? '' : bar}${over[what] ? over[what]() : ''}</div>`;
 }
 function renderInstall(g) {
-  $('#screen').innerHTML = `<h1>${g.kind === 'inapp' ? 'Open me in your browser' : 'Put me on your phone first'}</h1>
-  <div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
-  <ol class="card inst">${g.steps.map(x => `<li><i aria-hidden="true">${x[0]}</i><span class="grow">${x[1]}<small>${x[2]}</small></span></li>`).join('')}</ol>
-  ${g.kind === 'prompt' ? '<button class="btn" data-act="install">Install Ipon</button>' : ''}${g.kind === 'inapp' ? '<button class="btn" data-act="copyLink">Copy the link instead</button>' : ''}
-  <button class="btn ghost" style="margin-top:10px" data-act="stayWeb">Use it here instead</button>
-  <p class="muted" style="text-align:center;font-size:13px">${IOS ? 'What you log here will not move to the Home Screen icon by itself.' : 'You can install it later from your browser menu.'}</p>`;
-  startBreath();
+  const play = g.play || [], n = play.length, prac = PF_AT < n, st = play[PF_AT], ready = g.kind === 'prompt';
+  const rows = g.real.map(x => `<li><i aria-hidden="true">${x[0] || '<img src="icons/icon-180.png" alt="">'}</i><span class="grow">${x[1]}${x[2] ? `<small>${x[2]}</small>` : ''}</span></li>`).join('');
+  const title = g.kind === 'inapp' ? 'Open me in your browser' : ready ? 'Put me on your phone' : prac ? st[1] : 'Now do it for real', say = g.kind === 'inapp' ? 'I cannot be added from inside this app.' : ready ? 'I open like an app, even with no signal.' : prac ? st[2] || (PF_AT ? '' : 'Practice first. This phone is pretend.') : g.where ? 'Follow the arrow.' : 'Same taps, on your own screen.';
+  $('#screen').innerHTML = `<div class="insthd"><img src="ipon/01-hero.jpg" alt=""><div class="grow"><small>${prac ? 'Put me on your phone' : 'Home Screen'}</small><h1 tabindex="-1">${title}</h1><p>${say || '&nbsp;'}</p></div></div>
+  ${prac ? phoneHtml(g, st[0]) + `<div class="pfdots" aria-hidden="true">${play.map((_, k) => `<i class="${k <= PF_AT ? 'on' : ''}"></i>`).join('')}</div>` : rows ? `<ol class="card inst">${rows}</ol>` : ''}
+  ${ready ? '<button class="btn" data-act="install">Install Ipon</button>' : ''}${g.kind === 'inapp' ? '<button class="btn" data-act="copyLink">Copy the link instead</button>' : ''}
+  <div class="row instbt">${n ? `<button class="btn ghost" data-act="${prac ? 'pfSkip' : 'pfAgain'}">${prac ? 'Skip practice' : 'Practice again'}</button>` : ''}<button class="btn ghost" data-act="stayWeb">Use it here</button></div>
+  ${prac ? '' : `<p class="muted" style="text-align:center;font-size:13px;margin:12px 0 0">${IOS ? 'What you log here will not move to the Home Screen by itself.' : 'You can install it later from your browser menu.'}</p>`}
+  ${!prac && g.where ? `<div class="instar ${g.where}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${g.where[0] === 't' ? 'M12 20V4M5 11l7-7 7 7' : 'M12 4v16M5 13l7 7 7-7'}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>` : ''}`;
+  document.body.classList.toggle('arrtop', !prac && !!g.where && g.where[0] === 't'); document.body.classList.toggle('arrbot', !prac && !!g.where && g.where[0] === 'b');
+  const again = () => { renderInstall(g); window.scrollTo(0, 0); $('#screen h1').focus({ preventScroll: true }); };
   $('#screen').onclick = async e => {
     const a = e.target.closest('[data-act]'); if (!a) return; const act = a.dataset.act;
-    if (act === 'stayWeb') { STAYWEB = true; renderWelcome(); window.scrollTo(0, 0); }
-    else if (act === 'copyLink') { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Copied. Paste it in Safari or Chrome'); } catch (x) { toast('Could not copy. Use the menu instead'); } }
+    if (act === 'pf') { PF_AT++; again(); }
+    else if (act === 'pfSkip') { PF_AT = n; again(); }
+    else if (act === 'pfAgain') { PF_AT = 0; again(); }
+    else if (act === 'stayWeb') { STAYWEB = true; document.body.classList.remove('arrtop', 'arrbot'); renderWelcome(); window.scrollTo(0, 0); }
+    else if (act === 'copyLink') { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast(`Copied. Paste it in ${IOS ? 'Safari' : 'Chrome'}`); } catch (x) { toast('Could not copy. Use the menu instead'); } }
     else if (act === 'install' && INSTALL) { const p = INSTALL; INSTALL = null; p.prompt(); const c = await p.userChoice.catch(() => ({})); if (c.outcome === 'accepted') toast('Now open Ipon from your Home Screen'); else renderWelcome(); }
   };
 }
