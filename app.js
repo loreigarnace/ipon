@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.36.2';
+const VERSION = '1.37.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -51,8 +51,66 @@ function bwCard() { // for people who set up before this question existed, or sk
   return `<div class="card"><b>Are you a breadwinner?</b><p class="note" style="margin:4px 0 10px">Say yes if you help pay for your family. You get a Family button in Log, so what you spend on them stays apart from your own spending. You can change this in Me, under Profile.</p>
   <div class="row" style="gap:8px"><button class="btn" style="margin:0" data-bw="1">Yes</button><button class="btn ghost" style="margin:0" data-bw="0">No</button></div></div>`;
 }
-const ICON = { 'Food & coffee': '☕', 'Groceries & stores': '🛒', 'Rides & delivery': '🛵', Shopping: '🛍', Dogs: '🐶', 'Gifts & occasions': '🎁',
-  'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '💳', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾', 'Utang / loan payment': '🏦', 'Loan or fronted': '🤝', 'Big one-off': '💸' };
+// Ipon's own icons: chunky rounded shapes in the tile's colour, a soft second layer, and one orange accent each. 24 x 24.
+// b body, s soft layer, a accent, k cut-out; capitals are the same as lines
+const GL = (() => {
+  const P = (c, d, x) => `<path class="g${{ B: 'bl', A: 'al', K: 'kl' }[c] || c}" d="${d}"${x || ''}/>`, R = (c, x, y, w, h, r) => `<rect class="g${c}" x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`, C = (c, x, y, r) => `<circle class="g${c}" cx="${x}" cy="${y}" r="${r}"/>`, T = (t, s) => `<g transform="${t}">${s}</g>`;
+  const receipt = P('b', 'M5 5.2A2.2 2.2 0 0 1 7.2 3h9.6A2.2 2.2 0 0 1 19 5.2v14.6c0 .9-1 1.4-1.7.8l-1.5-1.2-2 1.5a1.1 1.1 0 0 1-1.3 0L12 20.5l-.5.4a1.1 1.1 0 0 1-1.3 0l-2-1.5-1.5 1.2c-.7.6-1.7.1-1.7-.8z') + P('K', 'M9 8h6') + P('A', 'M9 12.4h3.4');
+  return {
+    food: R('b', 3.5, 9, 13, 11.5, 4.6) + P('B', 'M16.5 11.8h1a2.9 2.9 0 0 1 0 5.8h-1.4') + P('A', 'M7.8 3.4v2.4M12.2 3.4v2.4'),
+    basket: C('a', 9.3, 7, 3) + C('s', 14.8, 6.6, 3.3) + P('b', 'M4.3 9.6h15.4a1.7 1.7 0 0 1 1.7 2l-1.2 6.2a3.3 3.3 0 0 1-3.2 2.7H7a3.3 3.3 0 0 1-3.2-2.7l-1.2-6.2a1.7 1.7 0 0 1 1.7-2z') + P('K', 'M9 13.4v3.2M12 13.4v3.2M15 13.4v3.2'),
+    ride: P('b', 'M3 15.6a4.6 4.6 0 0 1 4.6-4.4h3.6a2.6 2.6 0 0 1 2.6 2.6v.4c.8-1.7 1.9-2.7 3-3.2L15.4 6h-1.9a1.2 1.2 0 0 1 0-2.4h2.8c.5 0 1 .4 1.2.9l2.9 10.6a1.3 1.3 0 0 1-1.2 1.7H4.2A1.2 1.2 0 0 1 3 15.6z') + C('b', 7.3, 17.4, 3.5) + C('b', 17.3, 17.4, 3.5) + C('k', 7.3, 17.4, 1.3) + C('k', 17.3, 17.4, 1.3) + R('a', 4, 7.2, 7.6, 3, 1.5),
+    bag: P('B', 'M8.3 9V7.2a3.7 3.7 0 0 1 7.4 0V9') + P('b', 'M6.4 8h11.2a2 2 0 0 1 2 1.8l.8 8a2.9 2.9 0 0 1-2.9 3.2H6.5a2.9 2.9 0 0 1-2.9-3.2l.8-8a2 2 0 0 1 2-1.8z') + P('A', 'M8.9 12.3a3.1 3.1 0 0 0 6.2 0'),
+    paw: C('b', 5.2, 11, 2.2) + C('b', 9.3, 6.2, 2.5) + C('b', 14.7, 6.2, 2.5) + C('b', 18.8, 11, 2.2) + P('a', 'M12 10.8c2.8 0 5.6 3.2 5.6 6.2a3 3 0 0 1-3.4 3 14 14 0 0 0-4.4 0 3 3 0 0 1-3.4-3c0-3 2.8-6.2 5.6-6.2z'),
+    gift: R('b', 4.2, 10.5, 15.6, 10.5, 3) + R('b', 2.8, 7.4, 18.4, 5, 2) + R('a', 10.6, 7.4, 2.8, 13.6, 0) + P('A', 'M12 7.2C10.8 3.2 7 2.6 6.9 4.9c0 1.7 2.4 2.3 5.1 2.3zM12 7.2c1.2-4 5-4.6 5.1-2.3 0 1.7-2.4 2.3-5.1 2.3z'),
+    ticket: T('rotate(-14 12 12)', P('b', 'M4.7 5.8h14.6A2.2 2.2 0 0 1 21.5 8v1.7a2.3 2.3 0 0 0 0 4.6V16a2.2 2.2 0 0 1-2.2 2.2H4.7A2.2 2.2 0 0 1 2.5 16v-1.7a2.3 2.3 0 0 0 0-4.6V8a2.2 2.2 0 0 1 2.2-2.2z') + P('K', 'M8.3 9v.2M8.3 12v.1M8.3 14.9v.1') + C('a', 14.6, 12, 2.7)),
+    cash: R('s', 4.5, 4, 15, 9, 3) + R('b', 2.3, 7.2, 19.4, 12.6, 3.6) + C('a', 12, 13.5, 3.1) + C('k', 5.9, 13.5, 1) + C('k', 18.1, 13.5, 1),
+    subs: R('b', 2.5, 4.3, 19, 13, 3.8) + P('B', 'M8.5 20.7h7') + P('a', 'M10.2 8.3c0-.7.7-1.1 1.3-.8l4 2.5c.6.3.6 1.1 0 1.5l-4 2.5c-.6.3-1.3-.1-1.3-.8z'),
+    wifi: P('B', 'M3.2 9.7a12.6 12.6 0 0 1 17.6 0') + P('B', 'M6.8 13.7a7.4 7.4 0 0 1 10.4 0') + C('a', 12, 18.2, 2.3),
+    gym: T('rotate(-35 12 12)', R('s', 1.2, 8.8, 4, 6.4, 1.8) + R('s', 18.8, 8.8, 4, 6.4, 1.8) + R('a', 8, 10.6, 8, 2.8, 1) + R('b', 4, 6, 4.8, 12, 2.2) + R('b', 15.2, 6, 4.8, 12, 2.2)),
+    health: T('rotate(-45 12 12)', P('b', 'M12.4 7.3H7a4.7 4.7 0 0 0 0 9.4h5.4z') + P('a', 'M12.4 7.3H17a4.7 4.7 0 0 1 0 9.4h-4.6z') + P('K', 'M7 10.2h2')),
+    gov: P('b', 'M11.1 2.9a2 2 0 0 1 1.8 0l7.5 4a1.2 1.2 0 0 1-.6 2.3H4.2a1.2 1.2 0 0 1-.6-2.3z') + R('b', 4.6, 10.6, 3, 6.4, 1) + R('a', 10.5, 10.6, 3, 6.4, 1) + R('b', 16.4, 10.6, 3, 6.4, 1) + R('b', 3, 18, 18, 3.2, 1.6),
+    receipt,
+    loan: R('b', 4, 16.2, 16, 4.6, 2.3) + R('s', 5.6, 10.7, 15, 4.6, 2.3) + R('a', 3.4, 5.2, 15, 4.6, 2.3),
+    hand: C('a', 13, 6.7, 4) + P('b', 'M2.6 14.2c0-.7.5-1.2 1.2-1.2h2.5c.5 0 1-.1 1.5-.300 1.5-.6 3.2-.3 4.3.8l.4.3h2.4a1.9 1.9 0 0 1 1.9 1.9l3-1.6a1.7 1.7 0 0 1 1.8 2.9l-5.3 3.7a5 5 0 0 1-2.9.9H3.8c-.7 0-1.2-.5-1.2-1.2z') + P('K', 'M10.8 17.2h3.6'),
+    gem: P('b', 'M7.9 4h8.2c.6 0 1.2.3 1.6.8l3.2 4.2c.5.7.5 1.6 0 2.2l-7.4 8.9a2 2 0 0 1-3 0l-7.4-8.9a1.8 1.8 0 0 1 0-2.2l3.2-4.2c.4-.5 1-.8 1.6-.8z') + P('a', 'M9 9.6h6c.5 0 .8.5.6.9l-3 5.9c-.2.5-.9.5-1.2 0l-3-5.9c-.2-.4.1-.9.6-.9z'),
+    wallet: P('s', 'M6 7.5 14.6 3.6a2 2 0 0 1 2.8 1.7v3.2z') + R('b', 2.8, 6.7, 18.4, 13.8, 4) + R('a', 14.6, 11.3, 7.6, 4.6, 2.3),
+    chart: R('s', 3.5, 12.5, 4.6, 8, 2) + R('b', 9.7, 8, 4.6, 12.5, 2) + R('a', 15.9, 3.5, 4.6, 17, 2),
+    home: P('b', 'M10.2 3.5a2.8 2.8 0 0 1 3.6 0l6 5.2a3 3 0 0 1 1 2.2v6.9a3.2 3.2 0 0 1-3.2 3.2H6.4a3.2 3.2 0 0 1-3.2-3.2v-6.9a3 3 0 0 1 1-2.2z') + P('a', 'M12 17.6s-3.9-2.2-3.9-4.9a2.1 2.1 0 0 1 3.9-1 2.1 2.1 0 0 1 3.9 1c0 2.7-3.9 4.9-3.9 4.9z'),
+    lock: P('B', 'M7.9 11V8.1a4.1 4.1 0 0 1 8.2 0V11') + R('b', 4.2, 10, 15.6, 11, 3.8) + C('a', 12, 14.7, 1.9) + P('A', 'M12 15.5v1.7'),
+    calendar: P('B', 'M8 3.4v3M16 3.4v3') + R('b', 3.3, 5, 17.4, 15.8, 4) + P('K', 'M6.8 10.2h10.4') + R('a', 12.7, 13, 4.4, 4.2, 1.4),
+    ipon: P('A', 'M12 7V2.8M8.9 7.6 7.2 4.3M15.1 7.6l1.7-3.3') + C('b', 12, 14, 7.5) + C('k', 9.3, 13.3, 1.2) + C('k', 14.7, 13.3, 1.2) + P('K', 'M10.4 16.5a2.2 2.2 0 0 0 3.2 0', ' style="stroke-width:1.5"'),
+    sheet: R('b', 4.2, 3, 15.6, 18, 3.6) + P('K', 'M8 8.3h8M8 12h8') + R('a', 7.7, 14.7, 5, 2.8, 1.2),
+    bell: P('A', 'M9.9 20.2a2.5 2.5 0 0 0 4.2 0') + P('b', 'M12 2.8a6.4 6.4 0 0 1 6.4 6.4v2.7c0 .5.1.9.4 1.3l1.3 2.1a1.5 1.5 0 0 1-1.3 2.3H5.2a1.5 1.5 0 0 1-1.3-2.3l1.3-2.1c.3-.4.4-.8.4-1.3V9.2A6.4 6.4 0 0 1 12 2.8z'),
+    heart: P('b', 'M12 20.6c-.3 0-.6-.1-.9-.3C8.5 18.7 3 14.7 3 9.3a4.9 4.9 0 0 1 9-2.7 4.9 4.9 0 0 1 9 2.7c0 5.4-5.5 9.4-8.1 11-.3.2-.6.3-.9.3z') + P('A', 'M7 9.6c0-1.2.7-2 1.7-2.2'),
+    tag: P('b', 'M13 3h5.5A2.5 2.5 0 0 1 21 5.5V11c0 .7-.3 1.4-.8 1.9l-7 7.1a2.7 2.7 0 0 1-3.8 0L4 14.6a2.7 2.7 0 0 1 0-3.8l7.1-7c.5-.5 1.2-.8 1.9-.8z') + C('a', 16.2, 7.8, 1.9),
+    plus: P('B', 'M12 5v14M5 12h14', ' style="stroke-width:3.4"'),
+    calc: R('b', 4.2, 2.8, 15.6, 18.4, 3.8) + R('a', 7.5, 6, 9, 3.8, 1.3) + C('k', 8.8, 13.4, 1.15) + C('k', 12, 13.4, 1.15) + C('k', 15.2, 13.4, 1.15) + C('k', 8.8, 17.2, 1.15) + C('k', 12, 17.2, 1.15) + C('k', 15.2, 17.2, 1.15),
+    people: C('a', 16.5, 8.8, 2.9) + P('s', 'M14 19.5h6a1.7 1.7 0 0 0 1.7-1.9 5.2 5.2 0 0 0-7.7-4z') + C('b', 9, 7.8, 3.8) + P('b', 'M9 12.8a6.7 6.7 0 0 1 6.7 5.7 1.7 1.7 0 0 1-1.7 2H4a1.7 1.7 0 0 1-1.7-2A6.7 6.7 0 0 1 9 12.8z'),
+    shield: P('b', 'M11.2 2.9a2.3 2.3 0 0 1 1.6 0l5.7 2.1A2.3 2.3 0 0 1 20 7.2v4.3c0 4.6-3 7.7-7.1 9.5a2.2 2.2 0 0 1-1.8 0C7 19.2 4 16.1 4 11.5V7.2A2.3 2.3 0 0 1 5.5 5z') + P('A', 'm8.7 11.9 2.3 2.3 4.3-4.5'),
+    company: R('s', 13, 8.6, 7.8, 12.4, 2.5) + R('b', 3.5, 3, 12, 18, 3) + P('K', 'M7.3 7.5h.1M11.6 7.5h.1M7.3 11.3h.1M11.6 11.3h.1', ' style="stroke-width:2.3"') + R('a', 7.7, 15.4, 3.6, 5.6, 1.2),
+    camera: P('b', 'M8.9 4.6c.3-.5.9-.8 1.5-.8h3.2c.6 0 1.2.3 1.5.8l.9 1.5h2a3.5 3.5 0 0 1 3.5 3.5v7a3.5 3.5 0 0 1-3.5 3.5H6a3.5 3.5 0 0 1-3.5-3.5v-7A3.5 3.5 0 0 1 6 6.1h2z') + C('k', 12, 12.9, 4.2) + C('a', 12, 12.9, 2.5),
+    search: P('B', 'M15.3 15.3 20 20', ' style="stroke-width:3.2"') + C('b', 10.3, 10.3, 7.3) + C('k', 10.3, 10.3, 4.5) + C('a', 10.3, 10.3, 2.2),
+    bulb: P('b', 'M12 2.7a7 7 0 0 1 4.3 12.5c-.7.6-1.1 1.3-1.1 2H8.8c0-.7-.4-1.4-1.1-2A7 7 0 0 1 12 2.7z') + P('A', 'M9.8 20.5h4.4') + P('K', 'M8.7 9.4A3.4 3.4 0 0 1 11.2 6.6'),
+    warn: P('a', 'M9.8 4.3a2.5 2.5 0 0 1 4.4 0l6.7 12.1a2.5 2.5 0 0 1-2.2 3.7H5.3a2.5 2.5 0 0 1-2.2-3.7z') + P('K', 'M12 9v3.8M12 16.2v.1', ' style="stroke-width:2.3"'),
+    guide: C('b', 12, 12, 9.2) + P('a', 'M15.9 7.3c.5-.2 1 .3.8.8l-2.3 5.5a1.6 1.6 0 0 1-.8.8l-5.5 2.3c-.5.2-1-.3-.8-.8l2.3-5.5c.2-.4.4-.7.8-.8z') + C('k', 12, 12, 1.2),
+    swap: P('B', 'M4 8.5h14M14.7 4.7l3.8 3.8-3.8 3.8') + P('A', 'M20 15.7H6M9.3 12.9 5.5 15.7l3.8 3.8'),
+    flame: P('a', 'M12.7 2.5c.4 3 5.9 5.6 5.9 11.3a6.6 6.6 0 0 1-13.2 0c0-2.6 1.2-4.2 2.4-5.5.4-.5 1.2-.3 1.4.3l.5 1.2c1.4-1.7 1.9-4.5 1.7-6.9 0-.7.9-1.1 1.3-.4z') + P('k', 'M12.2 12.5c1.3 1.2 2.5 2.3 2.5 4.1a2.7 2.7 0 0 1-5.4 0c0-1.8 1.6-2.7 2.9-4.1z'),
+    star: P('b', 'M10.4 3.7a1.8 1.8 0 0 1 3.2 0l1.9 3.9 4.3.6a1.8 1.8 0 0 1 1 3.1l-3.1 3 .7 4.3a1.8 1.8 0 0 1-2.6 1.9L12 18.5l-3.8 2a1.8 1.8 0 0 1-2.6-1.9l.7-4.3-3.1-3a1.8 1.8 0 0 1 1-3.1l4.3-.6z'),
+    income: P('B', 'M4 14.5v2.3a3.2 3.2 0 0 0 3.2 3.2h9.6a3.2 3.2 0 0 0 3.2-3.2v-2.3') + P('A', 'M12 3.7v10.6M7.9 10.4l4.1 4.1 4.1-4.1', ' style="stroke-width:2.8"'),
+    salary: R('a', 6, 3, 12, 11, 2.2) + P('K', 'M10.5 6.4h3') + P('b', 'M3 9.6c0-.9 1-1.5 1.8-1l6.2 4a1.9 1.9 0 0 0 2 0l6.2-4c.8-.5 1.8.1 1.8 1v7.7a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 17.3z'),
+    commission: P('b', 'M10.3 3.2a2.5 2.5 0 0 1 3.4 0l1 .9 1.3-.1a2.5 2.5 0 0 1 2.6 2.1l.2 1.3 1.1.8a2.5 2.5 0 0 1 .8 3.3l-.6 1.2.4 1.3a2.5 2.5 0 0 1-1.5 3l-1.2.5-.5 1.2a2.5 2.5 0 0 1-3.1 1.4L12 19.7l-1.2.4a2.5 2.5 0 0 1-3.1-1.4l-.5-1.2-1.2-.5a2.5 2.5 0 0 1-1.5-3l.4-1.3-.6-1.2a2.5 2.5 0 0 1 .8-3.3l1.1-.8.2-1.3A2.5 2.5 0 0 1 9 4l1.3.1z') + P('K', 'm14.7 8.9-5.4 6') + C('a', 9.2, 9.3, 1.6) + C('a', 14.8, 14.5, 1.6),
+    back: P('B', 'M4.2 12a7.9 7.9 0 1 0 2.5-5.8M4.4 3.7v3.8h3.9') + C('a', 12, 12.1, 3.3),
+    refund: P('B', 'M8.3 4.2 4 8.5l4.3 4.3') + P('B', 'M4.7 8.5h9.6a5.3 5.3 0 0 1 0 10.7H9.5') + C('a', 5.3, 19.1, 1.8),
+    check: P('B', 'm5.2 12.6 4.5 4.5L19 7.4', ' style="stroke-width:3.2"'),
+    erase: P('b', 'M9.3 5h8.9a3.3 3.3 0 0 1 3.3 3.3v7.4a3.3 3.3 0 0 1-3.3 3.3H9.3a3 3 0 0 1-2.2-1l-4.5-5a1.5 1.5 0 0 1 0-2l4.5-5a3 3 0 0 1 2.2-1z') + P('K', 'm11.7 9.6 4.8 4.8M16.5 9.6l-4.8 4.8'),
+    pen: P('B', 'M5 19l.8-3.6L15.6 5.6a2 2 0 0 1 2.8 2.8L8.6 18.2z'),
+    dots: C('s', 6, 12, 2.1) + C('b', 12, 12, 2.1) + C('a', 18, 12, 2.1)
+  };
+})();
+const ico = k => `<svg class="gi" viewBox="0 0 24 24" aria-hidden="true">${GL[k]}</svg>`;
+const ICON = Object.fromEntries(Object.entries({ 'Food & coffee': 'food', 'Groceries & stores': 'basket', 'Rides & delivery': 'ride', Shopping: 'bag', Dogs: 'paw', 'Gifts & occasions': 'gift',
+  'Fun & travel': 'ticket', 'Cash & other': 'cash', Subscriptions: 'subs', 'Phone & internet': 'wifi', 'Gym & fitness': 'gym', Health: 'health', 'Government & tax': 'gov', 'Bills & utilities': 'receipt', 'Utang / loan payment': 'loan', 'Loan or fronted': 'hand', 'Big one-off': 'gem' }).map(x => [x[0], ico(x[1])]));
 
 // ---------------- storage ----------------
 const LS = {
@@ -360,7 +418,7 @@ function levelUp(n) {
   const fx = document.createElement('div'); fx.className = 'lvfx';
   let h = '<i class="ring"></i>';
   for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2 + Math.random() * .3, d = 90 + Math.random() * 70;
-    h += `<b style="--x:${Math.cos(a) * d}px;--y:${Math.sin(a) * d * .8}px;--d:${(Math.random() * .15).toFixed(2)}s;--s:${(.6 + Math.random() * .7).toFixed(2)}">✦</b>`; }
+    h += `<b style="--x:${Math.cos(a) * d}px;--y:${Math.sin(a) * d * .8}px;--d:${(Math.random() * .15).toFixed(2)}s;--s:${(.6 + Math.random() * .7).toFixed(2)}"></b>`; }
   fx.innerHTML = h + `<span class="lvpill">Level ${n || xp()}!</span>`;
   st.appendChild(fx); st.classList.add('pop');
   const lv = $('.lv', st); if (lv) lv.textContent = 'Lv ' + (n || xp());
@@ -439,13 +497,13 @@ function playClip(src) {
 let INFROM = 'today'; // where Back on Insights goes
 let route = 'today', OPEN = {}; // which folded rows are open
 // Colours mean one thing everywhere: green = money you have or paid, red = bills due, blue = everyday, purple = plans and gifts, amber = company money and dogs, pink = family.
-const LOOK = { accts: ['green', '👛'], spent: ['blue', '📊'], fam: ['pink', '🏠'], savings: ['green', '🔒'], dates: ['blue', '📅'], bal: ['green', '👛'], profile: ['purple', '🙂'], sheet: ['green', '📄'], remind: ['amber', '🔔'], partner: ['pink', '💛'], lists: ['blue', '🏷'], addplan: ['purple', '➕'], holds: ['purple', '🧮'] };
+const LOOK = { accts: ['green', ico('wallet')], spent: ['blue', ico('chart')], fam: ['pink', ico('home')], savings: ['green', ico('lock')], dates: ['blue', ico('calendar')], bal: ['green', ico('wallet')], profile: ['purple', ico('ipon')], sheet: ['green', ico('sheet')], remind: ['amber', ico('bell')], partner: ['pink', ico('heart')], lists: ['blue', ico('tag')], addplan: ['purple', ico('plus')], holds: ['purple', ico('calc')] };
 const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
-const secLook = n => /coming in/i.test(n) ? ['green', '⬇'] : /dog|pet/i.test(n) ? ['amber', '🐶'] : /due|bill/i.test(n) ? ['red', '🧾'] : /everyday/i.test(n) ? ['blue', '☕'] : ['purple', '🎁'];
-const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>${l[2] ? '<i class="pen" aria-hidden="true">✎</i>' : ''}` : '';
+const secLook = n => /coming in/i.test(n) ? ['green', ico('income')] : /dog|pet/i.test(n) ? ['amber', ico('paw')] : /due|bill/i.test(n) ? ['red', ico('receipt')] : /everyday/i.test(n) ? ['blue', ico('food')] : ['purple', ico('gift')];
+const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>${l[2] ? `<i class="pen" aria-hidden="true">${ico('pen')}</i>` : ''}` : '';
 // Avatars: a name -> picture number, kept on this phone only.
 const FACES = Array.from({ length: 82 }, (_, i) => String(i + 1).padStart(2, '0'));
-const faceImg = (n, name) => FACES.indexOf(n) >= 0 ? `<img src="faces/${n}.webp" alt="" loading="lazy">` : /^others?$/i.test(name || '') ? '👥' : `<em>${esc((name || '?').trim().charAt(0).toUpperCase())}</em>`;
+const faceImg = (n, name) => FACES.indexOf(n) >= 0 ? `<img src="faces/${n}.webp" alt="" loading="lazy">` : /^others?$/i.test(name || '') ? ico('people') : `<em>${esc((name || '?').trim().charAt(0).toUpperCase())}</em>`;
 const faceOf = name => (S.avatars || {})[String(name).toLowerCase()] || '';
 const faceIcon = name => icon(['green', faceImg(faceOf(name), name), name]);
 const faceGrid = cur => FACES.map((n, i) => `<button type="button" class="facepick${n === cur ? ' on' : ''}" data-fp="${n}" aria-label="Avatar ${i + 1}" aria-pressed="${n === cur}">${faceImg(n)}</button>`).join('');
@@ -590,7 +648,7 @@ function ringsRow(m) {
   const tot = cats.reduce((s, c) => s + by[c], 0), slots = catSlots(cats.slice(0, 7)), C = 2 * Math.PI * 24;
   return `<div class="rings" data-go-in="insights">${cats.map(c => { const f = Math.max(0.04, by[c] / tot) * C;
     return `<button class="ring" data-go-in="insights"><svg viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="var(--card)" stroke="var(--line)" stroke-width="4"/><circle cx="28" cy="28" r="24" fill="none" stroke="${sv(slots[c] || 0)}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${f.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 28 28)"/></svg>
-      <span class="re">${ICON[c] || (c === 'Family' ? '🏠' : '•')}</span><span class="rl">${esc(shortCat(c))}</span><span class="rv">${kfmt(by[c])}</span></button>`; }).join('')}</div>`;
+      <span class="re">${ICON[c] || (c === 'Family' ? ico('home') : ico('dots'))}</span><span class="rl">${esc(shortCat(c))}</span><span class="rv">${kfmt(by[c])}</span></button>`; }).join('')}</div>`;
 }
 const leftLabel = o => o.left >= 0 ? 'Left to spend until ' + esc(shortDay(o.end)) : o.allowed < 0 ? 'Your savings are more than what you have by' : 'Bills are more than you have by';
 // Anyone can put a wrong number right from here, without asking for help.
@@ -613,7 +671,7 @@ function viewHome(m) {
   const P = progress(m), o = m.outlook, power = o ? o.left : null;
   const dues = (!m.local && m.bills && m.bills.dueSoon || []).filter(x => !dueDone(m, x)), dueT = dues.reduce((t, x) => t + (+x.amount || 0), 0);
   const todayT = m.todayRows.reduce((t, r) => t + (+r.out || 0) * (r.type === 'Transfer' || r.type === 'Payback' || r.type === 'Income' ? 0 : 1), 0);
-  return `<div class="row" style="margin:4px 0 10px"><span class="pill fire">🔥 ${P.streak} day${P.streak === 1 ? '' : 's'} on track</span><span class="pill lvl">⭐ Level ${P.level}</span></div>
+  return `<div class="row" style="margin:4px 0 10px"><span class="pill fire">${ico('flame')} ${P.streak} day${P.streak === 1 ? '' : 's'} on track</span><span class="pill lvl">${ico('star')} Level ${P.level}</span></div>
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
@@ -624,9 +682,9 @@ function viewHome(m) {
     <div class="muted">${peso(lim)} a day · ${over ? peso(spent - lim) + ' over today' : peso(lim - spent) + ' left today'}</div>`
     : `<div class="muted">${over ? 'Over today by' : 'You can still spend today'}</div><div class="big num" style="${over ? 'color:var(--bad)' : ''}">${peso(Math.abs(lim - spent))}</div><div class="muted">${peso(spent)} spent of ${peso(lim)}</div>`}
     <div class="bar"><i class="${over ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></div>${o ? workedOut(m, o) : ''}</div>
-  ${m.local && m.saved.length >= 5 && (backupDays() < 0 || backupDays() >= 7) ? `<button class="card linkrow" data-go-in="settings" data-to="sheet">${icon(['amber', '💾'])}<span class="grow">Back up your records<small>${backupDays() < 0 ? 'No backup yet. Takes 10 seconds' : 'Last one was ' + backupDays() + ' days ago'}</small></span></button>` : ''}
+  ${m.local && m.saved.length >= 5 && (backupDays() < 0 || backupDays() >= 7) ? `<button class="card linkrow" data-go-in="settings" data-to="sheet">${icon(['amber', ico('shield')])}<span class="grow">Back up your records<small>${backupDays() < 0 ? 'No backup yet. Takes 10 seconds' : 'Last one was ' + backupDays() + ' days ago'}</small></span></button>` : ''}
   ${ringsRow(m)}
-  ${dues.length ? `<button class="card coming" data-go-in="owed"><i class="ic c-red" aria-hidden="true">🧾</i><span class="grow"><b>Coming up</b><small>${dues.length} bill${dues.length > 1 ? 's' : ''}: ${esc(dues.slice(0, 3).map(x => x.item).join(', '))}</small></span><b class="num">${peso0(dueT)}</b></button>` : ''}
+  ${dues.length ? `<button class="card coming" data-go-in="owed"><i class="ic c-red" aria-hidden="true">${ico('receipt')}</i><span class="grow"><b>Coming up</b><small>${dues.length} bill${dues.length > 1 ? 's' : ''}: ${esc(dues.slice(0, 3).map(x => x.item).join(', '))}</small></span><b class="num">${peso0(dueT)}</b></button>` : ''}
   ${!m.todayRows.length && m.quiet.indexOf(m.today) < 0 ? `<button class="btn ghost" data-act="quiet" style="margin-bottom:12px">I spent nothing today</button>` : ''}
   <div class="card list"><div class="row tdh"><span>Today</span><span class="num">${todayT ? peso(todayT) + ' out' : ''}</span></div>
     ${m.todayRows.length ? m.todayRows.slice().reverse().map(rowHtml).join('') : `<div class="item muted">Nothing yet. Tap + to log.</div>`}
@@ -650,8 +708,8 @@ function moneyHeroNL(m) { // spending power on top, then where the rest of the m
       <div class="big num" style="color:var(--${left < 0 ? 'bad' : 'good'})">${peso0(Math.abs(left))}</div>
       <div class="muted">${o.perDay > 0 ? peso(o.perDay) + ' a day' : 'Nothing left to spend a day'}</div></div>
       <svg viewBox="0 0 90 90" class="mring" aria-hidden="true"><g transform="rotate(-90 45 45)">${ring}</g></svg></div></div>
-    <div class="mtiles">${tile('🔒', 'green', 'Savings', peso0(o.keep), 'Locked')}${o.hold ? tile('🏢', 'amber', 'Company money', peso0(o.hold), 'Never counted', 'data-go-in="settings" data-to="savings"') : ''}
-      ${tile('🧾', 'red', 'Bills', peso0(set), o.bills.length + ' until ' + shortDay(o.end), 'data-go-in="owed"')}${tile('👛', 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : o.coBal ? 'Without money that isn\'t yours' : 'All accounts')}</div>`;
+    <div class="mtiles">${tile(ico('lock'), 'green', 'Savings', peso0(o.keep), 'Locked')}${o.hold ? tile(ico('company'), 'amber', 'Company money', peso0(o.hold), 'Never counted', 'data-go-in="settings" data-to="savings"') : ''}
+      ${tile(ico('receipt'), 'red', 'Bills', peso0(set), o.bills.length + ' until ' + shortDay(o.end), 'data-go-in="owed"')}${tile(ico('wallet'), 'blue', 'Money I have', peso0(o.have), o.plus ? '+' + peso0(o.plus) + ' coming in' : o.coBal ? 'Without money that isn\'t yours' : 'All accounts')}</div>`;
 }
 const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own logo files)
   [/rcbc/i, '#0b3a8f', '#fff', 'RCBC', 11], [/maya/i, '#0d0d0d', '#2be37a', 'maya', 12], [/mari/i, '#ff6a13', '#fff', 'Mari', 11.5],
@@ -661,7 +719,7 @@ const BANK = [ // brand colours and wordmarks, drawn here (not the banks' own lo
 function bankMark(name) {
   const logo = [[/rcbc/i, 'rcbc'], [/atome/i, 'atome'], [/maya/i, 'maya'], [/gotyme/i, 'gotyme'], [/mari/i, 'mari'], [/gcash/i, 'gcash']].find(l => l[0].test(name));
   if (logo) return `<img class="bank" src="banks/${logo[1]}.png" alt="">`;
-  if (/cash|wallet/i.test(name)) return '<i class="bank" style="background:#1f8f4e;color:#fff;font-size:20px">💵</i>';
+  if (/cash|wallet/i.test(name)) return `<i class="bank" style="background:#1f8f4e;color:#fff;--gik:#1f8f4e;--gia:#ffd98f;font-size:20px">${ico('cash')}</i>`;
   const b = BANK.find(x => x[0].test(name)) || (() => { const h = [...name].reduce((t, c) => t + c.charCodeAt(0), 0) % 6, C = ['#3f6fd8', '#d8573f', '#2f9e6a', '#9a5bd8', '#d89a2f', '#2f8fa8'][h]; return [0, C, '#fff', name.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase(), 13]; })();
   return `<i class="bank" style="background:${b[1]};color:${b[2]};font-size:${b[4]}px">${esc(b[3])}</i>`;
 }
@@ -672,11 +730,11 @@ function accountsNL(m) {
   const one = (x, cr) => `<div class="acct ${cr ? 'cr' : ''}">${bankMark(x.account)}<span>${esc(x.account)}</span><b class="num" style="${x.balance < 0 && !cr ? 'color:var(--bad)' : ''}">${peso0(cr ? Math.max(0, -x.balance) : x.balance)}</b><small>${cr ? 'You owe' : isCo(x) ? 'Company' : 'Balance'}</small></div>`;
   return `<div class="row" style="margin:18px 4px 8px"><h2 style="margin:0">My accounts</h2><b class="num">${peso0(mine)}</b></div>
     <div class="accts">${b.own.map(x => one(x)).join('')}${b.cr.map(x => one(x, true)).join('')}</div>
-    <div class="row" style="justify-content:flex-start;gap:8px;margin:4px 0 6px"><button class="chip small" data-act="moveMoney">🔁 Move money</button><button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button></div>`;
+    <div class="row" style="justify-content:flex-start;gap:8px;margin:4px 0 6px"><button class="chip small" data-act="moveMoney">${ico('swap')} Move money</button><button class="chip small" data-go-in="settings" data-to="bal">Fix a balance</button></div>`;
 }
 function catGridNL(m, cats, cur) { // tap a category instead of picking from a list
   const slots = catSlots(cats.slice(0, 7));
-  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>`;
+  return `<div class="catgrid">${cats.map(c => `<button class="cat ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}"><i style="${c === cur ? `background:${sv(slots[c] || SLOT[c] || 0)};color:#fff` : ''}">${catIcon(c, ico('dots'))}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>`;
 }
 function insightsTopNL(days, past, total, lim) {
   const ev = past.reduce((t, x) => t + x.v, 0), avg = ev / Math.max(1, past.length), over = past.filter(x => x.v > lim(x.d)).length;
@@ -685,17 +743,18 @@ function insightsTopNL(days, past, total, lim) {
 }
 function meTopNL(m) {
   const P = progress(m);
-  return `<div class="card mecard"><img src="${art(m.mood).img}" alt=""><div class="grow"><b>${esc(S.name || 'You')}</b><div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><span class="pill fire">🔥 ${P.streak}</span><span class="pill lvl">⭐ Level ${P.level}</span></div>
+  return `<div class="card mecard"><img src="${art(m.mood).img}" alt=""><div class="grow"><b>${esc(S.name || 'You')}</b><div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><span class="pill fire">${ico('flame')} ${P.streak}</span><span class="pill lvl">${ico('star')} Level ${P.level}</span></div>
     <div class="bar xp" style="margin-top:8px"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div><small class="muted">${P.into} of ${P.need} XP to level ${P.level + 1}</small></div></div>`;
 }
-const CATIMG = [[/ai job/i, 'ai-job-income'], [/commission/i, 'commission'], [/goodwill/i, 'gift-goodwill'], [/other income/i, 'other-income'], [/salary/i, 'other-salary'], [/vex pay/i, 'vex-pay']];
+const CATIMG = [[/ai job/i, 'ai-job-income'], [/vex pay/i, 'vex-pay']]; // brand marks stay as pictures
+const INICO = [[/commission/i, 'commission'], [/goodwill|gift/i, 'gift'], [/other income/i, 'wallet'], [/salary/i, 'salary']];
 const catImg = c => { const x = c && CATIMG.find(k => k[0].test(c)); return x ? `<img class="cimg" src="cats/${x[1]}.png" alt="">` : ''; };
-const catIcon = (c, fb) => catImg(c) || ICON[c] || fb;
+const catIcon = (c, fb) => { const x = c && !ICON[c] && INICO.find(k => k[0].test(c)); return catImg(c) || ICON[c] || (x ? ico(x[1]) : fb); };
 const remark = r => String(r.note || '').replace(/^Bill: .+?(?: · |$)/, ''); // the app's own label on a logged bill
 let ROWS = [];
 function rowHtml(r) {
   const inA = +r.in || 0, out = +r.out || 0, i = ROWS.push(r) - 1, debt = (r.type === 'Fronted' || r.type === 'Payback') && r.who;
-  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot ${debt ? 'face ' : ''}c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${debt ? faceImg(faceOf(r.who), r.who) : r.type === 'Transfer' ? '🔁' : r.type === 'Fronted' ? '🤝' : catIcon(r.category, inA ? '⬇' : '•')}</div>
+  return `<div class="item tap" data-act="edit" data-i="${i}"><div class="dot ${debt ? 'face ' : ''}c-${inA ? 'green' : r.type === 'Family' ? 'pink' : CATHUE[r.category] || 'grey'}">${debt ? faceImg(faceOf(r.who), r.who) : r.type === 'Transfer' ? ico('swap') : r.type === 'Fronted' ? ico('hand') : catIcon(r.category, inA ? ico('income') : ico('dots'))}</div>
     <div class="grow"><div class="t">${esc(r.what || r.description || r.category || r.type)}</div>
     <div class="s">${esc((debt ? [r.account, inA ? 'Paid you back' : 'Owes you this'] : [r.account, r.category !== (r.what || r.description) ? r.category : '', r.type !== 'Mine' ? r.type : '', r.who]).filter(Boolean).join(' · '))}</div>
     ${remark(r) && remark(r) !== (r.what || r.description) ? `<div class="s note">${esc(remark(r))}</div>` : ''}</div>
@@ -726,7 +785,7 @@ const TYPE_LABEL = { Mine: 'Mine', Family: 'Family', Fronted: 'I paid for someon
 const SHORT = [[/^gov/i, "Gov't"], [/^subscr/i, 'Subs'], [/^loan or/i, 'Loan'], [/^big one/i, 'Big buy'], [/^ai job/i, 'AI job'], [/^other inc/i, 'Other'], [/^groc/i, 'Grocery']], shortCat = c => (SHORT.find(x => x[0].test(c)) || [0, c.split(/ & | and | ?\/ ?/)[0]])[1];
 function catWheel(cats, cur, title) {
   return `<div class="carhd"><b id="carName" class="${cur ? '' : 'muted'}" data-none="${title}">${esc(cur || title)}</b><button class="chip small" data-act="allCats">See all</button></div>
-  <div class="carwrap"><div class="car" id="car">${cats.map(c => `<button class="cat c3 ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}" aria-label="${esc(c)}" aria-pressed="${c === cur}"><i>${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div></div>`;
+  <div class="carwrap"><div class="car" id="car">${cats.map(c => `<button class="cat c3 ${c === cur ? 'on' : ''}" data-setcat="${esc(c)}" aria-label="${esc(c)}" aria-pressed="${c === cur}"><i>${catIcon(c, ico('dots'))}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div></div>`;
 }
 let CAR = null, CARX = 0;
 function bindCar() {
@@ -794,12 +853,12 @@ function viewLog(m) {
   const miss = F.gap && !ed && gapList(m).find(x => x.a === F.acct);
   return `${miss ? `<div class="bubble" style="margin-bottom:10px">${peso(Math.abs(miss.amt))} is missing from ${esc(F.acct)}. Log all of it, or change the amount and log it in parts. Your balance stays the same.</div>` : ''}${F.shot ? `<div class="bubble" style="margin-bottom:10px">I read this from your screenshot. Check each part, fix anything wrong, then tap Save.</div>` : ''}${ed ? `<div class="row" style="margin-bottom:6px"><h1 style="margin:0">Edit entry</h1><button class="chip small" data-act="cancelEdit">Cancel</button></div>` : ''}
   <div class="row logtop"><div class="seg dir"><button data-dir="out" class="${isIn || isMove ? '' : 'on'}">Out</button><button data-dir="in" class="${isIn ? 'on in' : ''}">In</button><button data-dir="move" class="${isMove ? 'on' : ''}">Move</button></div>
-    <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">📷 Scan</button></div>
+    <button class="chip icon" data-act="openScan" aria-label="Log from a screenshot, receipt or list">${ico('camera')} Scan</button></div>
   ${ed || F.gap ? '' : '<button class="unsure" data-act="guide">Not sure how to log this?</button>'}
   ${isMove ? '<p class="note" style="margin:6px 4px 0;text-align:center">From one of your accounts to another. It is not spending.</p>' : ''}<div class="amount ${isIn ? 'in' : ''}" id="amt">${F.amt ? (isIn ? '+' : '') + '₱' + esc(Number(F.amt.replace(/\.$/, '')).toLocaleString('en-PH', { minimumFractionDigits: Math.min(2, (F.amt.split('.')[1] || '').length), maximumFractionDigits: 2 })) + (F.amt.endsWith('.') ? '.' : '') : '<span class="muted">₱0</span>'}</div>
   ${!isMove ? whoStrip(m, isIn) + whoPanel(m, isIn) : ''}${grid}<div class="picks${tiles.length === 3 ? ' three' : ''}">${tiles.join('')}</div>
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
-  <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}">${k}</button>`).join('')}</div>
+  <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}"${k === '⌫' ? ' aria-label="Delete"' : ''}>${k === '⌫' ? ico('erase') : k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
   ${ed && splitOf(ed) ? `<button class="btn ghost" data-act="fixSplit" style="margin-top:10px">Fix the whole ${peso(pnum(splitOf(ed).g.total))} split</button>` : ''}${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
 }
@@ -1064,7 +1123,7 @@ function checkView(m, tabs) {
   const accts = m.lists.accounts, cats = m.lists.categories.filter(c => !/income|payback|vex pay|loan or fronted/i.test(c));
   const res = SC.res, miss = res ? res.filter(x => !x.have) : [];
   const list = res ? `<div class="card list">${res.map((x, i) => x.have
-    ? `<div class="item ck done"><span class="ckmark">✓</span><div class="grow"><div class="t">${esc(x.what)}</div><div class="s">${x.date ? esc(shortDay(x.date)) + ' · ' : ''}In Ipon${x.have.account !== SC.acct ? ' under ' + esc(x.have.account) : ''}</div></div><b class="num">${peso(x.amount)}</b></div>`
+    ? `<div class="item ck done"><span class="ckmark">${ico('check')}</span><div class="grow"><div class="t">${esc(x.what)}</div><div class="s">${x.date ? esc(shortDay(x.date)) + ' · ' : ''}In Ipon${x.have.account !== SC.acct ? ' under ' + esc(x.have.account) : ''}</div></div><b class="num">${peso(x.amount)}</b></div>`
     : `<div class="item ck"><input type="checkbox" data-ckon="${i}" ${x.on ? 'checked' : ''}><div class="grow"><input data-ckwhat="${i}" value="${esc(x.what)}"><div class="s">${x.date ? esc(shortDay(x.date)) : 'Date not shown, will use today'} · <select data-ckcat="${i}">${['', ...cats].map(c => `<option ${c === x.category ? 'selected' : ''} value="${esc(c)}">${c ? esc(c) : 'Pick a category'}</option>`).join('')}</select></div></div><b class="num" style="color:var(--${x.dir === 'in' ? 'good' : 'bad'})">${x.dir === 'in' ? '+' : '−'}${peso(x.amount)}</b></div>`).join('')}</div>
     ${miss.length ? `<button class="btn" data-act="ckSave">Add ${miss.filter(x => x.on).length} missing to Ipon</button>` : `<div class="card tint c-green"><b>Nothing missing.</b> Everything in this screenshot is already in Ipon.</div>`}` : '';
   return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>${tabs}
@@ -1092,7 +1151,7 @@ async function ckSave(m) {
 function checksCard(m) { // evening nudge + weekly balance check, on Today / Home
   const out = [], hr = new Date().getHours(), b = (m.balances || []);
   if (hr >= 19 && LS.get('checkDay', '') !== m.today && !m.partnerOnly)
-    out.push(`<div class="card ckcard"><i class="ic c-amber" aria-hidden="true">🔍</i><div class="grow"><b>Missed anything today?</b><small>Screenshot each bank app's history and Ipon finds what's not logged.</small>
+    out.push(`<div class="card ckcard"><i class="ic c-amber" aria-hidden="true">${ico('search')}</i><div class="grow"><b>Missed anything today?</b><small>Screenshot each bank app's history and Ipon finds what's not logged.</small>
       <div class="row" style="justify-content:flex-start;gap:8px;margin-top:8px"><button class="chip small on" data-act="ckOpen">Check now</button><button class="chip small" data-act="ckDone">All logged</button></div></div></div>`);
   const last = LS.get('balAsk', 0);
   if (b.length && Date.now() - last > 6.5 * 864e5) {
@@ -1103,7 +1162,7 @@ function checksCard(m) { // evening nudge + weekly balance check, on Today / Hom
         return `<div class="balck">${bankMark(x.account)}<div class="grow"><b>${esc(x.account)}</b><small>${cr ? 'You owe' : 'Ipon says'} ${peso(want)}</small>
           ${st === 'diff' ? `<div class="row" style="gap:6px;margin-top:6px"><input data-bcreal="${esc(x.account)}" inputmode="decimal" placeholder="${cr ? 'What you owe in the app' : 'What the app shows'}"></div>
             <div class="row" style="justify-content:flex-start;gap:6px;margin-top:6px"><button class="chip small on" data-bcfix="${esc(x.account)}">Fix the balance</button><button class="chip small" data-bclog="${esc(x.account)}">It's a spend I forgot</button></div>` : ''}</div>
-          ${st === 'ok' ? '<span class="ckmark">✓</span>' : st === 'diff' ? '' : `<div class="bcbtn"><button class="chip small" data-bcok="${esc(x.account)}">Same</button><button class="chip small" data-bcdiff="${esc(x.account)}">Different</button></div>`}</div>`; }).join('')}
+          ${st === 'ok' ? `<span class="ckmark">${ico('check')}</span>` : st === 'diff' ? '' : `<div class="bcbtn"><button class="chip small" data-bcok="${esc(x.account)}">Same</button><button class="chip small" data-bcdiff="${esc(x.account)}">Different</button></div>`}</div>`; }).join('')}
       ${b.every(x => BC[x.account] === 'ok') ? '<button class="btn" data-act="balDone">Done</button>' : ''}</div>`);
   }
   return out.join('');
@@ -1157,7 +1216,7 @@ window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || famBudget() ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${famBudget() ? ` <span class="muted">of ${peso0(famBudget())}</span>` : ''}</b></div>` : '';
-  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', '💡'])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
+  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', ico('bulb')])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -1181,7 +1240,7 @@ function viewPlan(m) {
     return fold('sec' + n, esc(s.name || 'Plan'), peso0(sumOf(inn || !ticks.length ? real : open)), list.sort((a, b) => !!a.total - !!b.total || !!a.paid - !!b.paid).map(i => {
       const tick = i.paid !== null && i.paid !== undefined && !i.total;
       if (i.seen && !i.paid) i = { ...i, note: ['Logged ' + shortDay(i.seen), i.note].filter(Boolean).join(' · ') };
-      return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? '✓' : ''}</button>` : ''}
+      return `<div class="item ${i.paid ? 'done' : ''}">${tick ? `<button class="check ${i.paid ? 'on' : ''}" data-tick="${m.local ? i.id : i.row}" data-item="${esc(i.item)}" aria-label="Paid">${i.paid ? ico('check') : ''}</button>` : ''}
       <div class="grow"><div class="t wrap" style="${i.total ? 'font-weight:700' : ''}">${esc(i.item)}</div>${i.when || i.note ? `<div class="s">${esc([i.when, i.note].filter(Boolean).join(' · '))}${i.usd && i.usd.row && !i.usd.fixed ? ` <button class="elink" data-ea="${EA.push({ where: 'plan', row: i.usd.row, item: i.usd.item, amount: i.usd.amount, usd: true }) - 1}">Edit dollars</button>` : ''}</div>` : ''}</div>
       ${i.total || !m.local && (!i.row || i.fixed || /^days\b/i.test(i.item)) ? `<div class="num" style="font-weight:700">${i.dollars ? usdTxt(i.amount) : peso(i.amount)}</div>` : fixable(i.dollars ? usdTxt(i.amount) : peso(i.amount), m.local ? { store: 'plan', id: i.id, item: i.item, amount: i.amount } : { where: 'plan', row: i.row, item: i.item, amount: i.amount, usd: i.dollars })}${m.local ? `<button class="muted" data-del="plan" data-id="${i.id}" aria-label="Remove">×</button>` : ''}</div>`;
     }).join(''), inn || !ticks.length ? '' : open.length ? `${open.length} of ${ticks.length} still to pay` : 'All paid', secLook(s.name || ''));
@@ -1276,7 +1335,7 @@ function savingsCard(m) {
   const b = bdNow(m);
   return `<div class="sect"><div class="label" style="margin-top:0">My savings</div><input id="bdKeep" inputmode="decimal" value="${esc(b.keep || '')}" placeholder="Like 100000">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon never counts this as money you can spend.</div>
-    <div class="label">Accounts with money that isn't mine</div><div class="cos">${(m.balances || []).filter(x => !isCredit(x.account)).map(x => `<button class="chip ${b.co.indexOf(x.account) >= 0 ? 'on' : ''}" data-co="${esc(x.account)}" aria-pressed="${b.co.indexOf(x.account) >= 0}">${b.co.indexOf(x.account) >= 0 ? '✓ ' : ''}${esc(x.account)}</button>`).join('')}</div>
+    <div class="label">Accounts with money that isn't mine</div><div class="cos">${(m.balances || []).filter(x => !isCredit(x.account)).map(x => `<button class="chip ${b.co.indexOf(x.account) >= 0 ? 'on' : ''}" data-co="${esc(x.account)}" aria-pressed="${b.co.indexOf(x.account) >= 0}">${b.co.indexOf(x.account) >= 0 ? ico('check') + ' ' : ''}${esc(x.account)}</button>`).join('')}</div>
     <div class="muted" style="font-size:13px;margin:4px 2px 0">For work, business or someone else's money. Nothing in or out of these changes what you have left to spend.</div>
     <div class="label">Other people's or work money mixed into my own accounts</div><input id="bdHold" inputmode="decimal" value="${esc(b.hold || '')}" placeholder="0">
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Leave at 0 if there is none.</div>
@@ -1408,7 +1467,7 @@ function viewPay(m) {
   const due = !m.local && BM === cur && m.bills && m.bills.dueSoon || [];
   // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
   const l = billsFor(m, BM).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
-  const box = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? '✓' : ''}</button>`;
+  const box = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? ico('check') : ''}</button>`;
   const rowOf = (done, bx, name, when, red, amt, ed) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}${ed ? '<div class="elink">Edit</div>' : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
   const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x), n = dn ? { amount: x.amount } : netDue(m, x);
     return { done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: n.amount, html: rowOf(dn, box(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<button class="grow paybtn" data-dueedit="${esc(x.item)}"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : n.off ? `${peso(x.amount)}, minus the ${peso(n.off)} ${n.person} owes you` : x.due || '', false, n.amount, true) }; })
@@ -1422,7 +1481,7 @@ function viewPay(m) {
   <div class="total"><div class="muted">Still to pay</div><div class="big num">${peso0(sum(open))}</div></div>
   ${group('now', 'Pay now', 'red')}${group('later', BM === cur ? 'Later' : 'Monthly bills', 'blue')}${group('buy', 'To buy', 'purple')}
   ${open.length ? '' : `<div class="card muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}
-  ${paid.length ? `<div class="card list tint c-green">${fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join(''), '', ['green', '✓'])}</div>` : ''}
+  ${paid.length ? `<div class="card list tint c-green">${fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join(''), '', ['green', ico('check')])}</div>` : ''}
   <button class="btn ghost" data-act="payNew">Add a bill</button>
   <p class="note">Tap the box when you pay one. Tap Edit to change the amount.</p>`;
 }
@@ -1459,7 +1518,7 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
     ${dup ? `<div class="dupe">You already logged “${esc(remark(dup) || dup.what || dup.description || dup.category)}”, ${peso(dup.out)} from ${esc(dup.account)}, ${esc(shortDay(dup.date))}. If that was this bill, ${it.done ? 'tap “Just tick it”' : 'tap Cancel'} so it isn't counted twice.</div>` : ''}
     <label class="label" for="pyAmt">How much did you pay?</label><input id="pyAmt" class="payamt num" inputmode="decimal" value="${esc(plan || '')}" autocomplete="off">
     <div class="muted" id="pyHint">${net.off ? `${peso(it.amount)}, minus the ${peso(net.off)} ${esc(net.person)} owes you. Saving this clears both.` : ''}</div>
-    <div class="picks">${pick('pyAcct', 'Paid from', accts.map(a => [a, a]), acct)}${pick('pyDate', 'When', days.map((x, i) => [x, dayName(x, i)]), m.today)}${card ? '' : pick('pyCat', 'Category', [['', 'Pick one']].concat(cats.concat(cat && cats.indexOf(cat) < 0 ? [cat] : []).map(c => [c, (ICON[c] ? ICON[c] + ' ' : '') + c])), cat)}</div>
+    <div class="picks">${pick('pyAcct', 'Paid from', accts.map(a => [a, a]), acct)}${pick('pyDate', 'When', days.map((x, i) => [x, dayName(x, i)]), m.today)}${card ? '' : pick('pyCat', 'Category', [['', 'Pick one']].concat(cats.concat(cat && cats.indexOf(cat) < 0 ? [cat] : []).map(c => [c, c])), cat)}</div>
     <textarea id="pyNote" class="notes" rows="1" maxlength="120" placeholder="Remarks (optional)"></textarea>
     <button class="btn" data-py="log">Save and log it</button>
     ${it.done ? `<button class="btn ghost" data-py="tick">Just tick it, I already logged it</button>` : ''}`;
@@ -1555,7 +1614,7 @@ function newPerson(m, done, left) { // just a name and a face, from the Log scre
 }
 // ---- "Not sure how to log this?": pick what happened in plain words, answer one question at a time, and it becomes normal entries ----
 let G = null; // the answers so far
-const GKIND = [['split', '🧾', 'I paid, and some of it is for other people', 'A shared dinner, or something you bought for someone'], ['back', '💸', 'Someone paid me back', 'All or part of what they owe you'], ['refund', '↩️', 'I got a refund', 'A return, an exchange or a cancelled order']];
+const GKIND = [['split', ico('receipt'), 'I paid, and some of it is for other people', 'A shared dinner, or something you bought for someone'], ['back', ico('back'), 'Someone paid me back', 'All or part of what they owe you'], ['refund', ico('refund'), 'I got a refund', 'A return, an exchange or a cancelled order']];
 const GSTEPS = { split: ['total', 'what', 'who', 'parts', 'back', 'sum'], back: ['who', 'amt', 'extra', 'sum'], refund: ['landed', 'for', 'amt', 'extra', 'sum'], arrived: ['acct', 'amt', 'rest', 'extra', 'sum'] };
 const pnum = v => { const n = +String(v === undefined || v === null ? '' : v).replace(/[₱,\s]/g, ''); return n > 0 && isFinite(n) ? r2(n) : 0; };
 function evenParts(total, n, me) { // everyone the same; the odd centavos stay with you, or with the last person
@@ -1619,7 +1678,7 @@ function guideBody(m) {
   const ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)), n = esc(G.who);
   if (!G.k) return ['What happened?', GKIND.map(k => `<button class="gopt" data-gk="${k[0]}"><i>${k[1]}</i><span class="grow"><b>${k[2]}</b><small>${k[3]}</small></span></button>`).join('') + '<p class="note" style="margin:10px 4px 0">Anything else goes on the normal Log screen.</p>'];
   if (G.step === 'total') return ['How much did you pay in total?', money('total', G.total) + `<div class="picks" style="margin-top:10px">${pick('acct', 'Paid from', accts, G.acct)}${when()}</div>` + next()];
-  if (G.step === 'what') return ['What was it for?', `<div class="gcats">${usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat').map(c => `<button class="cat c3 ${c === G.cat ? 'on' : ''}" data-gc="${esc(c)}" aria-pressed="${c === G.cat}"><i>${catIcon(c, '•')}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>` + note('What or where, like Dinner (optional)') + next()];
+  if (G.step === 'what') return ['What was it for?', `<div class="gcats">${usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat').map(c => `<button class="cat c3 ${c === G.cat ? 'on' : ''}" data-gc="${esc(c)}" aria-pressed="${c === G.cat}"><i>${catIcon(c, ico('dots'))}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>` + note('What or where, like Dinner (optional)') + next()];
   if (G.k === 'split' && G.step === 'who') return ['Who else was it for?', `<div class="whos wrap">${ppl.map(p => face(p, G.ppl.indexOf(p) >= 0)).join('')}${plus}</div><div class="label">Was some of it for you?</div><div class="seg"><button data-gme="1" class="${G.me ? 'on' : ''}">Yes, part is mine</button><button data-gme="" class="${G.me ? '' : 'on'}">No, all for them</button></div>` + next()];
   if (G.step === 'parts') return ['How much was each part?', `<p class="note" style="margin:4px 2px 8px">I split ${peso(pnum(G.total))} evenly. Change any part that was different.</p>${G.ppl.map(p => `<label class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><input data-gpart="${esc(p)}" class="num" inputmode="decimal" autocomplete="off" value="${esc(G.part[p] || '')}"></label>`).join('')}<div class="gpart me" id="gRest"></div><button class="chip small" data-g="even">Split evenly again</button>` + next()];
   if (G.step === 'back') return ['Is anyone paying you back?', G.ppl.map(p => { const h = G.how[p] || 'owes'; return `<div class="gback"><div class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><b class="num">${peso(pnum(G.part[p]))}</b></div><div class="seg">${[['owes', 'Will pay me'], ['paid', 'Already paid'], ['treat', 'My treat']].map(o => `<button data-ghow="${o[0]}" data-p="${esc(p)}" class="${h === o[0] ? 'on' : ''}">${o[1]}</button>`).join('')}</div>${h === 'paid' ? pick('into:' + esc(p), 'It went into', accts, G.into[p] || G.acct) : ''}</div>`; }).join('') + next()];
@@ -1639,7 +1698,7 @@ async function openGuide() {
   if (!G) return; const m = await model(), had = document.getElementById('paySheet'); if (had) had.remove();
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.className = 'guide'; d.setAttribute('aria-labelledby', 'psTitle');
   const close = () => { G = null; if (d.open) d.close(); d.remove(); }, hint = t => { const h = $('#psHint', d); if (h) h.textContent = t; };
-  const rest = () => { const el = $('#gRest', d); if (!el) return; const left = r2(pnum(G.total) - G.ppl.reduce((t, p) => t + pnum(G.part[p]), 0)); el.innerHTML = `<i>${G.me ? '🙂' : left ? '⚠️' : '✓'}</i><span>${left < 0 ? 'Too much by' : G.me ? 'You' : left ? 'Not given to anyone' : 'Adds up'}</span><b class="num">${left || G.me ? peso(Math.abs(left)) : ''}</b>`; el.classList.toggle('bad', left < 0 || !G.me && left > 0); };
+  const rest = () => { const el = $('#gRest', d); if (!el) return; const left = r2(pnum(G.total) - G.ppl.reduce((t, p) => t + pnum(G.part[p]), 0)); el.innerHTML = `<i>${G.me ? ico('ipon') : left ? ico('warn') : ico('check')}</i><span>${left < 0 ? 'Too much by' : G.me ? 'You' : left ? 'Not given to anyone' : 'Adds up'}</span><b class="num">${left || G.me ? peso(Math.abs(left)) : ''}</b>`; el.classList.toggle('bad', left < 0 || !G.me && left > 0); };
   const draw = focus => {
     const [t, b] = guideBody(m);
     d.innerHTML = `<div class="row">${G.k ? '<button class="chip small" data-g="prev">‹ Back</button>' : '<span></span>'}<button class="chip small" data-ps="x">Cancel</button></div><h2 id="psTitle" tabindex="-1">${t}</h2>${b}`;
@@ -1779,7 +1838,7 @@ function askPerson(m) { // a new name for the list, or more for someone already 
   const names = m.lists.people.concat((m.fronted && m.fronted.owesYou || []).map(x => x.person)), known = n => names.find(x => x.toLowerCase() === n.toLowerCase());
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
   d.innerHTML = `<div class="row"><h2 id="psTitle">Who owes you?</h2><button class="chip small" data-ps="x">Cancel</button></div>
-    <label class="label" for="psName">Name</label><div class="nameface"><button type="button" class="ic face c-green" data-ps="face" aria-label="Choose an avatar" aria-expanded="false"><span id="psFace">🙂</span></button><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby"></div>
+    <label class="label" for="psName">Name</label><div class="nameface"><button type="button" class="ic face c-green" data-ps="face" aria-label="Choose an avatar" aria-expanded="false"><span id="psFace">${ico('ipon')}</span></button><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby"></div>
     <div class="faces strip" id="psFaces" hidden>${faceGrid('')}</div>
     <label class="label" for="psAmt">How much do they owe you?</label><input id="psAmt" class="payamt num" inputmode="decimal" autocomplete="off" placeholder="0">
     <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 8px" aria-live="polite"></div>
@@ -1793,7 +1852,7 @@ function askPerson(m) { // a new name for the list, or more for someone already 
   d.onclick = async e => {
     if (e.target === d) return close();
     const f = e.target.closest('[data-fp]');
-    if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); $('#psFace', d).innerHTML = on ? faceImg(f.dataset.fp) : '🙂'; $('#psFaces', d).hidden = true; return; }
+    if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); $('#psFace', d).innerHTML = on ? faceImg(f.dataset.fp) : ico('ipon'); $('#psFaces', d).hidden = true; return; }
     const b = e.target.closest('[data-ps]'); if (!b) return;
     if (b.dataset.ps === 'x') return close();
     if (b.dataset.ps === 'face') { const g = $('#psFaces', d); g.hidden = !g.hidden; b.setAttribute('aria-expanded', !g.hidden); return; }
@@ -1820,8 +1879,8 @@ function viewOwed(m) {
   return top + `
   <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Add person</button>'}</div><div class="card" style="padding:4px 14px">${o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${refundCard(m)}
-  ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">🧾</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div>${fixable(peso(x.amount), { store: 'bills', id: x.id, item: x.item, amount: x.amount })}${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
-  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">⬇</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div>${(t => x.row ? fixable(t, { where: 'coming', row: x.row, item: x.item, amount: x.amount, usd: x.cur === 'USD' }) : `<div class="num">${t}</div>`)(x.cur === 'USD' ? esc(x.shown || '$' + x.amount) : peso(x.amount))}</div>`)}</div>` : ''}
+  ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">${ico('receipt')}</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div>${fixable(peso(x.amount), { store: 'bills', id: x.id, item: x.item, amount: x.amount })}${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
+  ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">${ico('income')}</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div>${(t => x.row ? fixable(t, { where: 'coming', row: x.row, item: x.item, amount: x.amount, usd: x.cur === 'USD' }) : `<div class="num">${t}</div>`)(x.cur === 'USD' ? esc(x.shown || '$' + x.amount) : peso(x.amount))}</div>`)}</div>` : ''}
   ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
     <input id="oName" placeholder="Name or bill"><div class="row" style="margin-top:8px"><input id="oAmt" inputmode="decimal" placeholder="Amount"><input id="oNote" placeholder="Note or due date"></div>
     <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
@@ -1839,7 +1898,7 @@ function viewSettings(m) {
   </div>
   <h2>The app</h2>
   <div class="card list">
-  <button class="linkrow" data-act="tour">${icon(['amber', '👋'])}<span class="grow">How to use Ipon<small>A tap-along guide, about a minute</small></span></button>
+  <button class="linkrow" data-act="tour">${icon(['amber', ico('guide')])}<span class="grow">How to use Ipon<small>A tap-along guide, about a minute</small></span></button>
   ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
     ${bwField()}
     <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">

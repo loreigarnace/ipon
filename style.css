@@ -440,3 +440,17 @@ html:has(#paySheet[open]) { overflow: hidden; } #paySheet { overscroll-behavior:
   .pfmn { animation: pfin .24s cubic-bezier(.23, 1, .32, 1); } @keyframes pfin { from { opacity: 0; transform: translateY(12px); } } .instar.tl, .instar.tr { animation: arup 1s cubic-bezier(.45, 0, .55, 1) infinite alternate; } .instar.br, .instar.bl, .instar.bc { animation: ardn 1s cubic-bezier(.45, 0, .55, 1) infinite alternate; } @keyframes arup { to { transform: translateY(-9px); } } @keyframes ardn { to { transform: translateY(9px); } } }
 body.arrbot #screen { padding-bottom: 116px !important; } @media (max-height: 560px) { .instar { width: 54px; height: 54px; } .instar svg { width: 30px; height: 30px; } .instar.br, .instar.bl, .instar.bc { bottom: 10px; } }
 @media (prefers-color-scheme: dark) { .pf { border-color: #51473b; } }
+
+/* Ipon's icon set */
+.gi { width: 1.4em; height: 1.4em; display: block; flex: none; overflow: visible; }
+.gb { fill: currentColor; } .gs { fill: currentColor; opacity: .36; } .ga { fill: var(--gia, #f08a2c); } .gk { fill: var(--gik, var(--card)); }
+.gbl, .gal, .gkl { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; } .gbl { stroke: currentColor; } .gal { stroke: var(--gia, #f08a2c); } .gkl { stroke: var(--gik, var(--card)); stroke-width: 1.9; }
+.ic, .dot[class*="c-"] { --gik: color-mix(in srgb, var(--fill) 24%, var(--card)); } .dot:not([class*="c-"]) { --gik: var(--accent-soft); }
+.cat i { color: #4a3728; } @media (prefers-color-scheme: dark) { .cat i { color: var(--ink); } }
+.pill .gi, .chip .gi { display: inline-block; vertical-align: -.36em; } .pill .gi { width: 1.25em; height: 1.25em; }
+.chip.icon { display: inline-flex; align-items: center; gap: 6px; } .key .gi { display: inline-block; vertical-align: middle; width: 1.25em; height: 1.25em; }
+.check .gi, .ckmark .gi { width: 1.25em; height: 1.25em; } .pen .gi { width: 1.15em; height: 1.15em; } .ring .re { display: grid; justify-items: center; }
+.lvfx b { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: inset 0 0 0 2.5px #ffc27a; }
+.gopt i { display: grid; place-items: center; } .chip.on .gi { --gia: #fff; }
+.logtop .chip.icon { font-size: 16px; font-weight: 600; } .logtop .chip.icon .gi { width: 1.5em; height: 1.5em; }
+.ring .re .gi { width: 1.12em; height: 1.12em; } .ring .re { color: #4a3728; } @media (prefers-color-scheme: dark) { .ring .re { color: var(--ink); } }
