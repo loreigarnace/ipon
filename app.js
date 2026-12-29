@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.35.1';
+const VERSION = '1.36.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -34,13 +34,15 @@ function bwField() {
 const bwOpen = () => S.breadwinner !== true && S.breadwinner !== false; // not answered yet, whatever else this phone remembers about setup
 let BWASKED = false;
 function bwAsk() { // pops up on Home once each time Ipon opens, until it is answered. The card stays under it
-  if (BWASKED || !bwOpen() || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+  if (TOUR) return; // never over the guide
+  if (BWASKED || !bwOpen()) return tourAsk();
+  if (!S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
   BWASKED = true;
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
   d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">Are you a breadwinner?</h2><button class="chip small" data-ps="x">Later</button></div>
     <p class="note" style="margin:4px 2px 12px">Say yes if you help pay for your family. You get a Family button in Log, so what you spend on them stays apart from your own spending. You can change this in Me, under Profile.</p>
     <button class="btn" data-ps="1">Yes</button><button class="btn ghost" style="margin-top:10px" data-ps="0">No</button>`;
-  d.onclick = e => { const b = e.target.closest('[data-ps]'); if (!b && e.target !== d) return; d.close(); d.remove(); if (b && b.dataset.ps !== 'x') setBw(b.dataset.ps === '1'); };
+  d.onclick = e => { const b = e.target.closest('[data-ps]'); if (!b && e.target !== d) return; d.close(); d.remove(); if (b && b.dataset.ps !== 'x') setBw(b.dataset.ps === '1'); setTimeout(tourAsk, 700); };
   d.addEventListener('close', () => d.remove()); document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
 }
 function setBw(yes) { S.breadwinner = yes; saveSettings(); toast(yes ? 'Family is now in Log' : 'Okay, no Family button'); render(true); }
@@ -1837,6 +1839,7 @@ function viewSettings(m) {
   </div>
   <h2>The app</h2>
   <div class="card list">
+  <button class="linkrow" data-act="tour">${icon(['amber', '👋'])}<span class="grow">How to use Ipon<small>A tap-along guide, about a minute</small></span></button>
   ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
     ${bwField()}
     <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
@@ -1899,37 +1902,44 @@ function saveBalances(m, quiet) {
 }
 let LOCALSUMS = {};
 let SETCO = []; // accounts picked in setup as not yours to spend
-function viewIntake(m) {
-  return `<h1>Let's set you up</h1>
-  <div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
-  <div class="bubble">Tell me a little about you. You can change all of this later in Me.</div>
-  <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Like Wei" autocomplete="given-name">
-    <div class="label">How much can you spend a day?</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. One-offs and bills don't count here. If you fill in your accounts below, Ipon works this out for you.</div>
-    ${bwField()}
-    <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
-    <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div></div>
-  <h2>What's in your accounts now? (optional)</h2>
-  <div class="card">${balanceInputs(m)}<div class="muted" style="font-size:13px;margin-top:6px">Type what is in each one now. Skip any you don't want to track.</div>${m.local ? `<div class="row" style="margin-top:12px;gap:8px"><input id="ladd-accounts" placeholder="Add a bank or e-wallet" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="accounts">Add</button></div>` : ''}</div>
-  ${live(m.budget, m.today) ? '' : `<h2>What can you really spend?</h2>
-  <div class="card"><div class="label" style="margin-top:0">Which of these isn't yours to spend?</div>
-    <div class="cos">${m.lists.accounts.filter(a => !isCredit(a)).map(a => `<button class="chip ${SETCO.indexOf(a) >= 0 ? 'on' : ''}" data-setco="${esc(a)}" aria-pressed="${SETCO.indexOf(a) >= 0}">${esc(a)}</button>`).join('')}</div>
-    <div class="muted" style="font-size:13px;margin:6px 2px 0">Tap any account that only holds work, business or someone else's money. Skip this if it's all yours.</div>
-    <div class="label">Savings you don't want to touch</div><input id="sKeep" inputmode="decimal" placeholder="0">
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Only what is inside the accounts above. Ipon never counts it as money you can spend.</div>
-    <div class="label">When is your next payday?</div><input type="date" id="sPay" min="${addDays(m.today, 1)}" value="${m.today.slice(0, 7)}-${daysIn(m.today)}">
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Ipon makes your money last until then.</div></div>`}
-  <button class="btn" data-act="intakeDone">Start</button>`;
+let ISTEP = 0;
+function viewIntake(m) { // one question at a time. Every answer stays on the page, so finishIntake reads them all at the end
+  const note = t => `<div class="muted" style="font-size:14px;margin:8px 2px 0">${t}</div>`, money = !live(m.budget, m.today);
+  const st = [
+    ['What should I call you?', `<input id="sName" value="${esc(S.name)}" placeholder="Your first name" aria-label="Your name" autocomplete="given-name">`],
+    ['Do you help pay for your family?', bwField()],
+    ['What is in your accounts now?', `${note('Open your bank apps and copy what each one says. Leave out any you do not want to track.').replace('margin:8px', 'margin:0')}${balanceInputs(m)}${m.local ? `<div class="row" style="margin-top:12px;gap:8px"><input id="ladd-accounts" placeholder="Add a bank or e-wallet" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="accounts">Add</button></div>` : ''}`],
+    money && ['Is any of it not for spending?', `<div class="label" style="margin-top:0">Accounts that are not your money</div>
+      <div class="cos">${m.lists.accounts.filter(a => !isCredit(a)).map(a => `<button class="chip ${SETCO.indexOf(a) >= 0 ? 'on' : ''}" data-setco="${esc(a)}" aria-pressed="${SETCO.indexOf(a) >= 0}">${esc(a)}</button>`).join('')}</div>
+      ${note("Tap any account that only holds work, business or someone else's money. If it's all yours, tap Next.")}
+      <div class="label">Savings you don't want to touch</div><input id="sKeep" inputmode="decimal" placeholder="0">${note('Only savings inside those accounts. I never count it as money you can spend.')}`],
+    money && ['When is your next payday?', `<input type="date" id="sPay" aria-label="Next payday" min="${addDays(m.today, 1)}" value="${m.today.slice(0, 7)}-${daysIn(m.today)}">${note('I will make your money last until then.')}`],
+    ['How much do you want to spend a day?', `<input id="sLimit" inputmode="decimal" aria-label="Daily limit" value="${esc(m.limit)}">${note('Everyday spending only, not bills. If you typed what is in your accounts, I work this out for you instead.')}`],
+    ['Pick my glow-up outfit', `<div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div>${note('I wear it after 7 good days in a row.')}`]
+  ].filter(Boolean), n = st.length;
+  ISTEP = Math.min(ISTEP, n - 1);
+  return `<div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
+  ${st.map((x, k) => `<section data-ist="${k}" ${k === ISTEP ? '' : 'hidden'}>
+    <div class="row" style="margin:14px 2px 0"><span class="muted num" style="font-size:14px">Step ${k + 1} of ${n}</span></div><div class="bar" style="height:6px;margin:6px 0 14px"><i style="width:${(k + 1) / n * 100}%"></i></div>
+    <h1 tabindex="-1" style="font-size:24px;outline:0">${x[0]}</h1><div class="card">${x[1]}</div>
+    <div class="row" style="gap:8px">${k ? '<button class="btn ghost" style="width:auto" data-act="istBack">Back</button>' : ''}<button class="btn" data-act="${k === n - 1 ? 'intakeDone' : 'istNext'}">${k === n - 1 ? 'Finish' : 'Next'}</button></div></section>`).join('')}
+  <p class="muted" style="text-align:center;font-size:13px">You can change all of this later in Me.</p>`;
+}
+function payOk(m) { const to = $('#sPay').value; if (to && to >= m.today && daysBetween(m.today, to) <= 93) return true; toast('Pick a payday in the next 3 months'); return false; }
+function intakeGo(d, m) {
+  const all = [...document.querySelectorAll('[data-ist]')]; if (d > 0 && $('#sPay', all[ISTEP]) && !payOk(m)) return;
+  ISTEP = Math.max(0, Math.min(all.length - 1, ISTEP + d)); all.forEach((x, k) => { x.hidden = k !== ISTEP; });
+  window.scrollTo(0, 0); $('h1', all[ISTEP]).focus({ preventScroll: true });
 }
 function finishIntake(m) {
   const keepEl = $('#sKeep'), keep = keepEl ? num('#sKeep') : 0, to = keepEl ? $('#sPay').value : '', typed = [...document.querySelectorAll('[data-bal]')].some(x => x.value.trim() && !isCredit(x.dataset.bal));
-  if (keepEl && (typed || keep) && (!to || to < m.today || daysBetween(m.today, to) > 93)) return toast('Pick a payday in the next 3 months');
+  if (keepEl && (typed || keep) && !payOk(m)) return;
   readProfile(m); saveBalances(m, true);
   if (keepEl && typed) {
     const body = { action: 'set_budget', from: m.today, to, days: [], co: SETCO.filter(a => !isCredit(a)), keep, hold: 0, plus: 0 };
     if (S.mode === 'sheet') enqueue('budget', body); else S.budget = { from: m.today, to, days: [], co: body.co, keep, hold: 0, plus: 0, on: true };
   }
-  S.profileDone = true; saveSettings(); go('today');
+  S.profileDone = true; delete S.setup; ISTEP = 0; saveSettings(); go('today');
 }
 function pushConn() { return S.mode === 'sheet' ? S.conn : S.partnerConn; }
 function remindCard() {
@@ -1965,8 +1975,39 @@ function listEditor(key, title, help, ph) {
     <div class="chips" style="flex-wrap:wrap">${S.lists[key].map(v => `<span class="chip">${esc(v)} <button data-ldel="${key}" data-v="${esc(v)}" aria-label="Remove ${esc(v)}" style="color:var(--soft);margin-left:4px">×</button></span>`).join('')}</div>
     <div class="row" style="margin-top:4px"><input id="ladd-${key}" placeholder="${esc(ph)}" autocomplete="off"><button class="btn ghost" style="width:auto" data-ladd="${key}">Add</button></div></div>`;
 }
+// Putting Ipon on the Home Screen. On iPhone the icon keeps its own records, apart from Safari, so this comes before setup.
+const UA = String((typeof navigator !== 'undefined' && navigator.userAgent) || ''), IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1), DROID = /Android/.test(UA);
+const installed = () => !!navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+let INSTALL = null, STAYWEB = false;
+if (typeof addEventListener === 'function') addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; if (!S.mode) renderWelcome(); });
+const SHARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3.5M8 7l4-4 4 4M7 10.5H5.5v10h13v-10H17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', PLUSBOX = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM12 8.5v7M8.5 12h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function installSteps(ua, ios, droid, canPrompt) { // what to tap depends on the browser
+  const last = ['<img src="icons/icon-180.png" alt="">', 'Open <b>Ipon</b> from your Home Screen', 'Close this page. We set you up there.'], add = [PLUSBOX, 'Tap <b>Add to Home Screen</b>', "Don't see it? Scroll down, or tap View More."], ok = ['✓', 'Tap <b>Add</b>', 'It is at the top right.'];
+  if (/FBAN|FBAV|FB_IAB|Instagram|Messenger|\bLine\/|TikTok|musical_ly|Snapchat|Twitter/i.test(ua)) return { kind: 'inapp', steps: [['⋯', 'Tap the <b>menu</b> (⋯ or ⋮)', 'It is in a corner of this screen.'], ['↗', `Tap <b>Open in ${ios ? 'Safari or browser' : 'Chrome or browser'}</b>`, 'Ipon cannot be added from inside this app.']] };
+  if (ios && /CriOS|FxiOS|EdgiOS/.test(ua)) return { kind: 'ios', steps: [[SHARE, 'Tap <b>Share</b>', 'It is by the address, or inside the menu.'], add, ok, last] };
+  if (ios) return { kind: 'ios', steps: [...(+(ua.match(/Version\/(\d+)/) || [])[1] >= 26 ? [['⋯', 'Tap <b>⋯</b> beside the address', 'If you already see Share, skip this.']] : []), [SHARE, 'Tap <b>Share</b>', 'The square with an arrow pointing up.'], add, ok, last] };
+  if (droid && canPrompt) return { kind: 'prompt', steps: [['↓', 'Tap <b>Install Ipon</b> below', 'Then tap Install.'], last] };
+  if (droid) return { kind: 'droid', steps: [['⋮', 'Tap <b>⋮</b> at the top right', "This is your browser's menu."], [PLUSBOX, 'Tap <b>Add to Home screen</b>', 'It may say Install app.'], last] };
+  return null;
+}
+function renderInstall(g) {
+  $('#screen').innerHTML = `<h1>${g.kind === 'inapp' ? 'Open me in your browser' : 'Put me on your phone first'}</h1>
+  <div class="stage small" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div>
+  <ol class="card inst">${g.steps.map(x => `<li><i aria-hidden="true">${x[0]}</i><span class="grow">${x[1]}<small>${x[2]}</small></span></li>`).join('')}</ol>
+  ${g.kind === 'prompt' ? '<button class="btn" data-act="install">Install Ipon</button>' : ''}${g.kind === 'inapp' ? '<button class="btn" data-act="copyLink">Copy the link instead</button>' : ''}
+  <button class="btn ghost" style="margin-top:10px" data-act="stayWeb">Use it here instead</button>
+  <p class="muted" style="text-align:center;font-size:13px">${IOS ? 'What you log here will not move to the Home Screen icon by itself.' : 'You can install it later from your browser menu.'}</p>`;
+  startBreath();
+  $('#screen').onclick = async e => {
+    const a = e.target.closest('[data-act]'); if (!a) return; const act = a.dataset.act;
+    if (act === 'stayWeb') { STAYWEB = true; renderWelcome(); window.scrollTo(0, 0); }
+    else if (act === 'copyLink') { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Copied. Paste it in Safari or Chrome'); } catch (x) { toast('Could not copy. Use the menu instead'); } }
+    else if (act === 'install' && INSTALL) { const p = INSTALL; INSTALL = null; p.prompt(); const c = await p.userChoice.catch(() => ({})); if (c.outcome === 'accepted') toast('Now open Ipon from your Home Screen'); else renderWelcome(); }
+  };
+}
 function renderWelcome() {
   document.body.classList.add('welcome');
+  const g = !STAYWEB && !FOUND && !installed() && installSteps(UA, IOS, DROID, !!INSTALL); if (g) return renderInstall(g);
   $('#screen').innerHTML = `<h1>Hi, I'm Ipon!</h1>
   <div class="stage" id="stage"><img id="ipsrc" class="ipsrc" src="ipon/01-hero.jpg" alt=""><canvas id="ipon" class="ipcv" aria-hidden="true"></canvas></div><div class="bubble">I grow fluffier when you log and stay on budget.</div>
   ${foundCard()}<h2>Where should your money live?</h2>
@@ -1974,7 +2015,7 @@ function renderWelcome() {
   <button class="card" style="width:100%;text-align:left" data-act="connect"><b>My Google Sheet</b><div class="muted" style="font-size:14px;margin-top:4px">In your sheet, open Money app → Connect my phone, then scan the code.</div></button>
   <p class="muted" style="text-align:center;font-size:13px">You can change this later in Me.</p>`;
   startBreath();
-  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'openFound') openFound(); else if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); saveSettings(); go(S.profileDone ? 'today' : 'intake'); } else scan('owner'); };
+  $('#screen').onclick = e => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'openFound') openFound(); else if (a.dataset.act === 'startLocal') { S.mode = 'local'; S.started = todayYmd(); if (!S.profileDone) S.setup = 1; saveSettings(); go(S.profileDone ? 'today' : 'intake'); } else scan('owner'); };
 }
 
 // ---------------- actions ----------------
@@ -2093,8 +2134,10 @@ function bind(m) {
     if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
     if (act === 'deleteEntry') return deleteEdit(F.edit);
     if (act === 'fixSplit') { const s = splitOf(F.edit); if (!s) return; G = { ...JSON.parse(JSON.stringify(s.g)), step: 'total', touched: true, redo: s.ids }; return openGuide(); }
+    if (act === 'tour') return startTour();
     if (act === 'refundNew') return refundForm(m, {});
     if (act === 'saveBal') return saveBalances(m);
+    if (act === 'istNext' || act === 'istBack') return intakeGo(act === 'istNext' ? 1 : -1, m);
     if (act === 'intakeDone') return finishIntake(m);
     if (act === 'quiet') {
       if (S.mode === 'sheet') enqueue('quiet', { action: 'quiet', date: m.today }); else await dbPut('quiet', { date: m.today });
@@ -2337,9 +2380,132 @@ async function connected(conn, role) {
     if (!r.ok || r.role !== role) throw new Error('bad');
     if (role === 'owner') { S.mode = 'sheet'; S.conn = conn; LS.del('cache'); (S.refunds || []).forEach(r => enqueue('refund', { action: 'refund_save', ...r })); delete S.refunds; } // refunds still waiting move to the sheet too
     else S.partnerConn = conn;
+    if (role === 'owner' && !S.profileDone) S.setup = 1; // closing Ipon halfway comes back to setup
     saveSettings(); toast(role === 'owner' ? 'Connected to your sheet' : 'Sharing glimpses with your partner');
     go(role === 'owner' && !S.profileDone ? 'intake' : 'today'); sync();
   } catch (e) { toast('Could not connect. Check your signal and scan again.'); }
+}
+
+// ---------------- where am I ----------------
+const SCREENS = { today: 'Home', plan: 'Money', owed: 'Bills', settings: 'Me', history: 'History', insights: 'Insights', scan: 'Scan', intake: 'Setup' };
+function whereAmI() { // once the title scrolls away, a bar on top keeps the screen's name and the part you are reading
+  const bar = $('#where'), up = $('#toTop'); if (!bar || !up) return;
+  const h1 = $('#screen h1'), y = window.scrollY, on = S.mode && route !== 'log' && route !== 'intake' && y > 40 && (!h1 || h1.getBoundingClientRect().bottom < bar.offsetHeight);
+  bar.classList.toggle('on', !!on); up.classList.toggle('on', y > window.innerHeight * .5); up.tabIndex = y > window.innerHeight * .5 ? 0 : -1;
+  if (up.classList.contains('on')) { // never sit on a button like Save
+    const x = up.offsetLeft, t = up.offsetTop, hit = [...document.querySelectorAll('#screen .btn')].map(b => b.getBoundingClientRect()).filter(b => b.width && b.right > x && b.top < t + 56 && b.bottom > t - 8).sort((a, b) => a.top - b.top)[0];
+    up.style.translate = hit ? `0 ${Math.round(hit.top - 10 - t - 48)}px` : '';
+  }
+  if (!on) return;
+  let part = route === 'owed' ? (BT === 'pay' ? 'To pay' : 'Owed to me') : '';
+  const line = bar.offsetHeight + 24;
+  document.querySelectorAll('#screen h2, #screen details.fold[open]').forEach(e => {
+    if (!e.offsetParent) return; const b = e.getBoundingClientRect(); if (b.top > line) return;
+    if (e.tagName === 'H2') part = e.innerText.trim(); else if (b.bottom > line) { const g = $('summary .grow', e); part = g && g.firstChild ? g.firstChild.textContent.trim() : part; }
+  });
+  const t = SCREENS[route] || 'Home'; if (bar.dataset.v === t + part) return; bar.dataset.v = t + part;
+  bar.innerHTML = `<b>${esc(t)}</b>${part && part !== t ? `<span>${esc(part)}</span>` : ''}`;
+}
+function toTop() { window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+{ let q = 0; const later = () => { if (!q) q = requestAnimationFrame(() => { q = 0; whereAmI(); }); };
+  if (typeof MutationObserver === 'function' && $('#screen') && $('#toTop')) { addEventListener('scroll', later, { passive: true }); addEventListener('resize', later); new MutationObserver(later).observe($('#screen'), { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] }); $('#toTop').onclick = toTop; } }
+
+// ---------------- how-to guide ----------------
+// Runs on the real screens: it lights up one real button at a time and waits for the tap. Everything else is covered, and the practice entry is never saved.
+let TOUR = null, TOURASKED = false;
+function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks again next time
+  if (TOURASKED || TOUR || S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+  TOURASKED = true; startTour(true);
+}
+function tourSteps(m) {
+  const o = m.outlook, tab = r => `.tabs [data-go="${r}"]`;
+  return [
+    { at: 'today', see: '.card.hero', t: 'What you can spend', p: o ? `This is what you can still spend until ${esc(shortDay(o.end))}, after your savings and bills. The smaller number is your share for each day.` : 'This is what you can still spend today. Once Ipon knows your balances and payday, it works this out for you.' },
+    { see: tab('log'), tap: tab('log'), t: 'Log something', p: 'Tap the + button. We will practice, so nothing gets saved.' },
+    { at: 'log', see: '.pad', free: '.key', ready: () => F && +F.amt > 0, t: 'Type how much', p: 'Tap any numbers, then tap Next.' },
+    { at: 'log', see: '.carwrap', tap: '[data-setcat]', t: 'Pick what it was', p: 'Tap one. Swipe sideways to see more.' },
+    { at: 'log', see: '.forseg', t: 'Who was it for?', p: `<b>For me</b> is your own spending. ${famOn() ? '<b>Family</b> is what you pay for your family, and nobody owes you. ' : ''}<b>They'll repay</b> is utang, so Ipon remembers who owes you.` },
+    { at: 'log', see: '.picks', t: 'Where it came from', p: '<b>Paid from</b> is the account you used. <b>When</b> is the day, if it was not today.' },
+    { at: 'log', see: '[data-act="save"]', tap: '[data-act="save"]', fake: true, t: 'Save it', p: 'Tap Save. This one is practice, so it goes nowhere.' },
+    { at: 'log', see: '.logtop, .unsure', t: 'Other ways to log', p: '<b>In</b> is money you got. <b>Move</b> is between your own accounts. <b>Scan</b> reads a screenshot or receipt. For shared bills or refunds, tap <b>Not sure how to log this?</b>' },
+    { see: tab('plan'), tap: tab('plan'), t: 'See your money', p: 'Tap Money.' },
+    { at: 'plan', see: '.accts, [data-to="bal"]', t: 'Your accounts', p: 'These should match your bank apps. If one is different, something was not logged yet.' },
+    { see: tab('owed'), tap: tab('owed'), t: 'See your bills', p: 'Tap Bills.' },
+    { at: 'owed', see: '[data-bt="owed"]', tap: '[data-bt="owed"]', t: 'To pay, and owed to you', p: '<b>To pay</b> lists your bills. Tick one when you have paid it. Now tap <b>Owed to me</b> to see who owes you.' },
+    { see: tab('settings'), tap: tab('settings'), t: 'Set it up your way', p: 'Tap Me.' },
+    { at: 'settings', see: '#savings, #dates, #bal', t: 'What Ipon needs to know', p: 'Your savings, your payday dates and what is in each account. Keep these right and the number on Home will be right.' }
+  ];
+}
+async function startTour(ask) {
+  if (TOUR) return;
+  const m = await model(); if (TOUR) return;
+  const el = document.createElement('div'); el.id = 'tour';
+  el.innerHTML = `${'<i class="tb"></i>'.repeat(5)}<i class="tring"></i><div class="tbox" role="dialog" aria-modal="true" aria-labelledby="tT" aria-describedby="tP"></div>`;
+  document.body.appendChild(el);
+  TOUR = { el, m, steps: tourSteps(m), i: -1, n: 0 };
+  document.addEventListener('click', tourClick, true); document.addEventListener('keydown', tourKey, true);
+  tourBox({ t: ask && !S.tour ? 'Let me show you around' : 'How to use Ipon', p: 'I will light up a button and you tap it. It takes about a minute, and nothing you do here is saved.' }, `<button class="btn ghost" data-tour="${ask ? 'later' : 'quit'}">${ask ? 'Later' : 'Close'}</button><button class="btn" data-tour="next">Start</button>`);
+  tourFrame();
+}
+function tourBox(s, btns, count) {
+  const b = $('.tbox', TOUR.el);
+  b.innerHTML = `<div class="tb1"><img src="ipon/01-hero.jpg" alt=""><h2 id="tT" tabindex="-1">${s.t}</h2>${count || ''}</div><p id="tP">${s.p}</p><div class="tbtn">${btns}</div>`;
+  $('#tT', b).focus({ preventScroll: true });
+}
+const tourEls = s => s && s.see ? [...document.querySelectorAll(s.see)].filter(e => e.offsetParent !== null || e.closest('.tabs')) : [];
+async function tourStep(i) {
+  const T = TOUR; if (!T) return;
+  if (i >= T.steps.length) {
+    T.i = i; T.on = null; S.tour = 1; saveSettings(); go('today');
+    return tourBox({ t: 'You\'re ready!', p: 'Log things when they happen and I will do the math. To see this again, go to <b>Me</b> and tap <b>How to use Ipon</b>.' }, '<button class="btn" data-tour="quit">Done</button>');
+  }
+  const s = T.steps[i], n = ++T.n; T.i = i; T.on = null; T.busy = true;
+  if (s.at && route !== s.at) { if (s.at === 'log') F = null; if (s.at === 'owed') BT = 'pay'; go(s.at); }
+  if (s.see.indexOf('data-bt') > 0 && BT !== 'pay') { BT = 'pay'; render(true); }
+  let e = []; for (let k = 0; k < 30 && !(e = tourEls(s)).length; k++) { await new Promise(z => setTimeout(z, 80)); if (TOUR !== T || T.n !== n) return; }
+  if (!e.length) return tourStep(i + 1); // not on this person's screen
+  const box = e[0].getBoundingClientRect();
+  if (!e[0].closest('.tabs') && (box.top < 60 || box.bottom > innerHeight * 0.6)) e[0].scrollIntoView({ block: s.at === 'log' ? 'nearest' : 'center' });
+  T.on = s; T.busy = false;
+  tourBox(s, `<button class="btn ghost" data-tour="skip">Skip guide</button>${s.tap ? '' : `<button class="btn" data-tour="next" ${s.ready && !s.ready() ? 'disabled' : ''}>Next</button>`}`, `<small class="num">${i + 1} of ${T.steps.length}</small>`);
+  if (!e[0].closest('.tabs')) { // small phones: slide the lit part up until the box fits beside it
+    const q = tourEls(s).map(x => x.getBoundingClientRect()), a = Math.min(...q.map(x => x.top)), z = Math.max(...q.map(x => x.bottom)), h = $('.tbox', T.el).offsetHeight;
+    if (z + 30 + h > innerHeight && a - 30 - h < 0) window.scrollBy(0, Math.min(a - 14, z + 30 + h - innerHeight));
+  }
+}
+function tourFrame() { // follows the button even when the screen redraws or scrolls
+  const T = TOUR; if (!T) return;
+  const W = innerWidth, H = innerHeight, b = $('.tbox', T.el), ring = $('.tring', T.el), p = T.el.querySelectorAll('.tb'), e = tourEls(T.on).map(x => x.getBoundingClientRect());
+  const set = (x, l, t, w, h) => { const v = [l, t, Math.max(0, w), Math.max(0, h)].map(Math.round).join(); if (x.dataset.v === v) return; x.dataset.v = v; x.style.cssText = `left:${Math.round(l)}px;top:${Math.round(t)}px;width:${Math.max(0, Math.round(w))}px;height:${Math.max(0, Math.round(h))}px`; };
+  let top;
+  if (e.length) {
+    const g = 6, l = Math.max(4, Math.min(...e.map(x => x.left)) - g), t = Math.max(4, Math.min(...e.map(x => x.top)) - g), R = Math.min(W - 4, Math.max(...e.map(x => x.right)) + g), B = Math.min(H - 4, Math.max(...e.map(x => x.bottom)) + g);
+    set(p[0], 0, 0, W, t); set(p[1], 0, B, W, H - B); set(p[2], 0, t, l, B - t); set(p[3], R, t, W - R, B - t);
+    set(p[4], l, t, T.on.tap || T.on.free ? 0 : R - l, B - t); set(ring, l, t, R - l, B - t); ring.hidden = false;
+    const h = b.offsetHeight; top = B + 14 + h < H - 10 ? B + 14 : t - 14 - h > 10 ? t - 14 - h : H - h - 14;
+  } else { set(p[0], 0, 0, W, H); [1, 2, 3, 4].forEach(k => set(p[k], 0, 0, 0, 0)); ring.hidden = true; top = (H - b.offsetHeight) / 2; }
+  T.el.classList.toggle('lit', e.length > 0); const y = Math.round(top) + 'px'; if (b.style.top !== y) b.style.top = y;
+  const nx = T.on && T.on.ready && $('[data-tour="next"]', T.el); if (nx) nx.disabled = !T.on.ready();
+  requestAnimationFrame(tourFrame);
+}
+function tourClick(ev) {
+  const T = TOUR; if (!T) return;
+  const b = ev.target.closest('[data-tour]'), s = T.on;
+  if (b) {
+    ev.preventDefault(); ev.stopPropagation(); if (b.disabled || T.busy) return b.dataset.tour === 'skip' ? endTour(true) : undefined;
+    const a = b.dataset.tour; return a === 'next' ? tourStep(T.i + 1) : endTour(a !== 'later', a === 'skip');
+  }
+  const hit = s && !T.busy && ev.target.closest(s.tap || s.free || '#none');
+  if (hit && s.free) return;
+  if (!hit || s.fake) { ev.preventDefault(); ev.stopPropagation(); }
+  if (hit) { T.busy = true; const i = T.i; setTimeout(() => { if (TOUR === T && T.i === i) tourStep(i + 1); }, s.fake ? 60 : 320); }
+}
+function tourKey(ev) { if (ev.key === 'Escape') { ev.preventDefault(); endTour(TOUR.i >= 0, TOUR.i >= 0); } }
+function endTour(done, skipped) {
+  const T = TOUR; if (!T) return; TOUR = null; T.el.remove(); F = null; BT = 'pay';
+  document.removeEventListener('click', tourClick, true); document.removeEventListener('keydown', tourKey, true);
+  if (done && !S.tour) { S.tour = 1; saveSettings(); }
+  if (T.i >= 0 && route !== 'today') go('today'); if (skipped) toast('It\'s in Me when you need it');
 }
 
 // ---------------- shell ----------------
@@ -2359,9 +2525,10 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update(); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update(); }); }).catch(() => {});
 }
 if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); }
-if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
+if (S.mode && S.profileDone === undefined && !S.setup) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
 if (location.hash === '#check') { SC = { kind: 'check', acct: S.lastAccount }; location.hash = '#scan'; }
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
+if (S.mode && S.setup && !S.profileDone) route = 'intake';
 render(); sync(); lookForRecords(); touchSafe(); setTimeout(bwAsk, 900);
 addEventListener('keydown', e => { if (e.key === 'Tab') document.documentElement.classList.add('keys'); }); // outlines only for people using a real keyboard
 addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);

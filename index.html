@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="nl">
+<div id="where" aria-hidden="true"></div>
 <main id="screen" aria-live="polite"></main>
 
 <nav class="tabs" aria-label="Screens">
@@ -26,6 +27,7 @@
   <button data-go="settings" class="tab"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19.5c1.2-3.3 3.9-5 7-5s5.8 1.7 7 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Me</button>
 </nav>
 
+<button id="toTop" aria-label="Back to top" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <div id="toast" role="status"></div>
 <link rel="preload" as="image" href="ipon/01-hero.jpg">
 <script src="scan.js" defer></script>
