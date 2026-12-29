@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.34.0';
+const VERSION = '1.35.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -23,6 +23,19 @@ const DEFAULT_LISTS = {
 };
 const IN_TYPES = ['Income', 'Payback'];
 const WHO_TYPES = ['Fronted', 'Payback', 'Family'];
+// Family spending is only for people who said they support their family. Old family entries always stay as they are.
+const famOn = () => S.breadwinner === true, famBudget = () => S.breadwinner === false ? 0 : +S.familyBudget || 0;
+function bwField() {
+  return `<div class="label">Are you a breadwinner?</div>
+    <div class="seg"><button type="button" data-bw="1" class="${S.breadwinner === true ? 'on' : ''}" aria-pressed="${S.breadwinner === true}">Yes</button><button type="button" data-bw="0" class="${S.breadwinner === false ? 'on' : ''}" aria-pressed="${S.breadwinner === false}">No</button></div>
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Say yes if you help pay for your family. You get a Family button in Log and a family budget.</div>
+    <div id="famBox" ${famOn() ? '' : 'hidden'}><div class="label">Family budget a month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0"></div>`;
+}
+function bwCard() { // asked once to people who set up before this question existed
+  if (S.breadwinner !== undefined || !S.profileDone) return '';
+  return `<div class="card"><b>Are you a breadwinner?</b><p class="note" style="margin:4px 0 10px">Say yes if you help pay for your family. You get a Family button in Log, so what you spend on them stays apart from your own spending. You can change this in Me, under Profile.</p>
+  <div class="row" style="gap:8px"><button class="btn" style="margin:0" data-bw="1">Yes</button><button class="btn ghost" style="margin:0" data-bw="0">No</button></div></div>`;
+}
 const ICON = { 'Food & coffee': '☕', 'Groceries & stores': '🛒', 'Rides & delivery': '🛵', Shopping: '🛍', Dogs: '🐶', 'Gifts & occasions': '🎁',
   'Fun & travel': '🎟', 'Cash & other': '💵', Subscriptions: '💳', 'Phone & internet': '📶', 'Gym & fitness': '💪', Health: '💊', 'Government & tax': '🏛', 'Bills & utilities': '🧾', 'Utang / loan payment': '🏦', 'Loan or fronted': '🤝', 'Big one-off': '💸' };
 
@@ -589,7 +602,7 @@ function viewHome(m) {
   ${stageHtml(m)}
   <div class="row xpt"><span>Level ${P.level}</span><span>${P.into} of ${P.need} XP to level ${P.level + 1}</span></div>
   <div class="bar xp"><i style="width:${Math.min(100, P.into / P.need * 100)}%"></i></div>
-  ${foundCard()}${refusedCard(m)}${refundCard(m, true)}${askDueCard(m)}${gapsCard(m)}${checksCard(m)}
+  ${foundCard()}${bwCard()}${refusedCard(m)}${refundCard(m, true)}${askDueCard(m)}${gapsCard(m)}${checksCard(m)}
   <div class="card hero" style="margin-top:12px">
     ${power !== null ? `<div class="muted">${leftLabel(o)}</div>
     <div class="big num" style="color:var(--${power < 0 ? 'bad' : 'good'})">${peso0(Math.abs(power))}</div>
@@ -723,7 +736,7 @@ function askCat(m) { // every category at once
 let WHOX = 0;
 function whoStrip(m, isIn) { // "For me" unless you say otherwise; the people only show when it is for someone else
   const isP = WHO_TYPES.indexOf(F.type) >= 0, ppl = m.lists.people.slice().sort((a, b) => /^others?$/i.test(a) - /^others?$/i.test(b)); if (isP && F.who && ppl.indexOf(F.who) < 0) ppl.unshift(F.who);
-  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button>${isIn ? '' : `<button data-for="family" class="${F.type === 'Family' ? 'on' : ''}">Family</button>`}<button data-for="them" class="${isP && F.type !== 'Family' ? 'on' : ''}">${isIn ? 'Paid me back' : "They'll repay"}</button></div>`;
+  const seg = `<div class="seg forseg"><button data-for="me" class="${isP ? '' : 'on'}">${isIn ? 'My income' : 'For me'}</button>${isIn || !famOn() && F.type !== 'Family' ? '' : `<button data-for="family" class="${F.type === 'Family' ? 'on' : ''}">Family</button>`}<button data-for="them" class="${isP && F.type !== 'Family' ? 'on' : ''}">${isIn ? 'Paid me back' : "They'll repay"}</button></div>`;
   if (!isP) return seg;
   return seg + `<div class="whos" id="whos">${ppl.map(p => `<button class="who ${F.who === p ? 'on' : ''}" data-who="${esc(p)}" aria-pressed="${F.who === p}"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span></button>`).join('')}<button class="who" data-act="newPerson"><i class="plus">＋</i><span>Add</span></button></div>`;
 }
@@ -1128,7 +1141,7 @@ function balGap(m, a, log) {
 window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
-  const fam = m.month.family || S.familyBudget ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${S.familyBudget ? ` <span class="muted">of ${peso0(S.familyBudget)}</span>` : ''}</b></div>` : '';
+  const fam = m.month.family || famBudget() ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${famBudget() ? ` <span class="muted">of ${peso0(famBudget())}</span>` : ''}</b></div>` : '';
   const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', '💡'])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
@@ -1224,9 +1237,9 @@ function outlook(m) {
   const names = dues.map(x => x.item.toLowerCase()), words = (m.payables || []).filter(p => !p.month).map(p => itemWord(p.item));
   items.forEach(x => add(x.name || 'Plan', x.items.filter(i => i.paid === false && !i.seen && !i.total && i.amount > 0 && names.indexOf(i.item.toLowerCase()) < 0 && !/^subscriptions/i.test(i.item) && words.indexOf(itemWord(i.item)) < 0 && !onCredit(i.item)).reduce((t, i) => {
     const when = due(i.item, i.when); if (when === 'ask') ask.push({ kind: 'due', item: i.item, amount: i.amount }); return t + (when === 'now' ? i.amount : 0); }, 0)));
-  if (S.familyBudget) { // the last month counts as a half when the budget ends around the middle of it
+  if (famBudget()) { // the last month counts as a half when the budget ends around the middle of it
     const part = months > 1 ? Math.max(0.5, Math.round(endDay / daysIn(end) * 2) / 2) : 0;
-    const fam = Math.max(0, S.familyBudget - m.month.family) + S.familyBudget * (Math.max(0, months - 2) + part); if (fam > 0.004) plans.push(['Family', fam]);
+    const fam = Math.max(0, famBudget() - m.month.family) + famBudget() * (Math.max(0, months - 2) + part); if (fam > 0.004) plans.push(['Family', fam]);
   }
   let normal = 0; const trip = {};
   for (let d = m.today; d <= end; d = addDays(d, 1)) { const x = b.days.find(y => d >= y.from && d <= y.to); if (x) { const k = x.name || 'Trip'; trip[k] = trip[k] || [0, 0]; trip[k][0] += x.limit; trip[k][1]++; } else normal++; }
@@ -1547,7 +1560,7 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
     if (mine > 0.004) { put({ account: g.acct, description: g.cat, out: mine, category: g.cat, type: 'Mine' }); say.push(['Your share', mine]); }
     g.ppl.forEach((p, i) => {
       const how = g.how[p] || 'owes';
-      if (how === 'treat') { put({ account: g.acct, description: g.cat, out: parts[i], category: g.cat, type: 'Family', who: p }); say.push([`Your treat for ${p}`, parts[i]]); return; }
+      if (how === 'treat') { put({ account: g.acct, description: g.cat, out: parts[i], category: g.cat, ...(S.breadwinner === false ? { type: 'Mine', note: [what, 'for ' + p].filter(Boolean).join(', ') } : { type: 'Family', who: p }) }); say.push([`Your treat for ${p}`, parts[i]]); return; }
       put({ account: g.acct, description: 'Paid for ' + p, out: parts[i], category: 'Loan or fronted', type: 'Fronted', who: p, note: what });
       if (how === 'paid') { put({ account: g.into[p] || g.acct, description: 'Paid back by ' + p, in: parts[i], category: 'Payback', type: 'Payback', who: p, note: what }); say.push([`${p} already paid you`, parts[i]]); } else say.push([`${p} owes you`, parts[i]]);
     });
@@ -1812,7 +1825,7 @@ function viewSettings(m) {
   <h2>The app</h2>
   <div class="card list">
   ${fold('profile', 'Profile', esc(S.name || ''), `<div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Name">
-    <div class="label">Family budget a month</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
+    ${bwField()}
     <div class="label">Daily limit</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
     ${m.outlook ? `<p class="note">Not used right now. Ipon works out ${peso(m.outlook.perDay)} a day for you.</p>` : ''}
     <div class="label">Ipon's outfit after 7 good days</div>
@@ -1879,8 +1892,8 @@ function viewIntake(m) {
   <div class="bubble">Tell me a little about you. You can change all of this later in Me.</div>
   <div class="card"><div class="label" style="margin-top:0">Your name</div><input id="sName" value="${esc(S.name)}" placeholder="Like Wei" autocomplete="given-name">
     <div class="label">How much can you spend a day?</div><input id="sLimit" inputmode="decimal" value="${esc(m.limit)}">
-    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. Family, one-offs and bills don't count here. If you fill in your accounts below, Ipon works this out for you.</div>
-    <div class="label">Family budget per month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0">
+    <div class="muted" style="font-size:13px;margin:4px 2px 0">Your daily spending. One-offs and bills don't count here. If you fill in your accounts below, Ipon works this out for you.</div>
+    ${bwField()}
     <div class="label">Ipon's glow-up outfit (after 7 good days)</div>
     <div class="seg"><button data-outfit="barong" class="${S.outfit !== 'filipiniana' ? 'on' : ''}">Barong</button><button data-outfit="filipiniana" class="${S.outfit === 'filipiniana' ? 'on' : ''}">Filipiniana</button></div></div>
   <h2>What's in your accounts now? (optional)</h2>
@@ -2023,6 +2036,11 @@ function bind(m) {
     if (t.dataset.bclog) return balGap(m, t.dataset.bclog, true);
     if (t.dataset.askdue) return ASK[+t.dataset.askdue] && askDue(m, ASK[+t.dataset.askdue]);
     if (t.dataset.bcfix) return balGap(m, t.dataset.bcfix, false);
+    if (t.dataset.bw) {
+      S.breadwinner = t.dataset.bw === '1'; saveSettings(); const box = $('#famBox');
+      if (!box) { toast(famOn() ? 'Family is now in Log' : 'Okay, no Family button'); return render(true); }
+      box.hidden = !famOn(); t.parentElement.querySelectorAll('[data-bw]').forEach(b => { b.classList.toggle('on', b === t); b.setAttribute('aria-pressed', b === t); }); return; // no redraw, so nothing typed is lost
+    }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
     if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
     if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
