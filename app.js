@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.35.0';
+const VERSION = '1.35.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -31,8 +31,21 @@ function bwField() {
     <div class="muted" style="font-size:13px;margin:4px 2px 0">Say yes if you help pay for your family. You get a Family button in Log and a family budget.</div>
     <div id="famBox" ${famOn() ? '' : 'hidden'}><div class="label">Family budget a month (optional)</div><input id="sFam" inputmode="decimal" value="${esc(S.familyBudget || '')}" placeholder="0"></div>`;
 }
-function bwCard() { // asked once to people who set up before this question existed
-  if (S.breadwinner !== undefined || !S.profileDone) return '';
+const bwOpen = () => S.breadwinner !== true && S.breadwinner !== false; // not answered yet, whatever else this phone remembers about setup
+let BWASKED = false;
+function bwAsk() { // pops up on Home once each time Ipon opens, until it is answered. The card stays under it
+  if (BWASKED || !bwOpen() || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+  BWASKED = true;
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">Are you a breadwinner?</h2><button class="chip small" data-ps="x">Later</button></div>
+    <p class="note" style="margin:4px 2px 12px">Say yes if you help pay for your family. You get a Family button in Log, so what you spend on them stays apart from your own spending. You can change this in Me, under Profile.</p>
+    <button class="btn" data-ps="1">Yes</button><button class="btn ghost" style="margin-top:10px" data-ps="0">No</button>`;
+  d.onclick = e => { const b = e.target.closest('[data-ps]'); if (!b && e.target !== d) return; d.close(); d.remove(); if (b && b.dataset.ps !== 'x') setBw(b.dataset.ps === '1'); };
+  d.addEventListener('close', () => d.remove()); document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
+}
+function setBw(yes) { S.breadwinner = yes; saveSettings(); toast(yes ? 'Family is now in Log' : 'Okay, no Family button'); render(true); }
+function bwCard() { // for people who set up before this question existed, or skipped it
+  if (!bwOpen()) return '';
   return `<div class="card"><b>Are you a breadwinner?</b><p class="note" style="margin:4px 0 10px">Say yes if you help pay for your family. You get a Family button in Log, so what you spend on them stays apart from your own spending. You can change this in Me, under Profile.</p>
   <div class="row" style="gap:8px"><button class="btn" style="margin:0" data-bw="1">Yes</button><button class="btn ghost" style="margin:0" data-bw="0">No</button></div></div>`;
 }
@@ -2037,8 +2050,8 @@ function bind(m) {
     if (t.dataset.askdue) return ASK[+t.dataset.askdue] && askDue(m, ASK[+t.dataset.askdue]);
     if (t.dataset.bcfix) return balGap(m, t.dataset.bcfix, false);
     if (t.dataset.bw) {
-      S.breadwinner = t.dataset.bw === '1'; saveSettings(); const box = $('#famBox');
-      if (!box) { toast(famOn() ? 'Family is now in Log' : 'Okay, no Family button'); return render(true); }
+      const box = $('#famBox'); if (!box) return setBw(t.dataset.bw === '1');
+      S.breadwinner = t.dataset.bw === '1'; saveSettings();
       box.hidden = !famOn(); t.parentElement.querySelectorAll('[data-bw]').forEach(b => { b.classList.toggle('on', b === t); b.setAttribute('aria-pressed', b === t); }); return; // no redraw, so nothing typed is lost
     }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
@@ -2332,7 +2345,7 @@ async function connected(conn, role) {
 // ---------------- shell ----------------
 let toastT = null;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
-function go(r) { if (r !== route) OPEN = {}; route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); }
+function go(r) { if (r !== route) OPEN = {}; route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); if (r === 'today') setTimeout(bwAsk, 500); }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('[data-go]'); if (b && S.mode) { if (b.dataset.go === 'log') F = null; go(b.dataset.go); } };
 window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r && r !== route) go(r); });
 window.addEventListener('online', sync);
@@ -2349,6 +2362,6 @@ if (S.mode === 'local' && !S.started) { S.started = todayYmd(); saveSettings(); 
 if (S.mode && S.profileDone === undefined) { S.profileDone = true; saveSettings(); } // people already set up skip the intake
 if (location.hash === '#check') { SC = { kind: 'check', acct: S.lastAccount }; location.hash = '#scan'; }
 route = (location.hash.slice(1) || 'today'); if (!['today', 'log', 'scan', 'history', 'insights', 'plan', 'owed', 'settings', 'intake'].includes(route)) route = 'today';
-render(); sync(); lookForRecords(); touchSafe();
+render(); sync(); lookForRecords(); touchSafe(); setTimeout(bwAsk, 900);
 addEventListener('keydown', e => { if (e.key === 'Tab') document.documentElement.classList.add('keys'); }); // outlines only for people using a real keyboard
 addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
