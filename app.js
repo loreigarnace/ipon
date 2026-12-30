@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.40.0';
+const VERSION = '1.40.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -1730,6 +1730,7 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
   function done(more) { const net = {}; rows.forEach(r => { net[r.account] = r2((net[r.account] || 0) + (+r.in || 0) - (+r.out || 0)); }); return { rows, say, net, old, over: 0, ...more }; }
 }
 const gOwed = (m, who) => { if (G && G.k === 'borrow') { const l = loanOf(m, who); return l ? l.amount : 0; } const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who); return x ? x.owes : 0; };
+const dateBox = (attr, v) => `<div class="dbox"><input ${attr} type="date" value="${esc(v || '')}" oninput="this.toggleAttribute('data-on', !!this.value)" ${v ? 'data-on' : ''}><span aria-hidden="true">Tap to pick a day</span></div>`; // an iPhone shows an empty date as a blank box
 function borrow(m, o) { G = { k: 'borrow', step: 'who', total: '', amt: '', acct: startAcct(m), date: m.today, cat: '', note: '', ppl: [], me: true, part: {}, how: {}, into: {}, who: '', extra: '', by: '', ...o }; return openGuide(); }
 function gStep(m, d) { // the next question, skipping "the extra" when there is none
   const s = GSTEPS[G.rid ? 'arrived' : G.k]; let i = s.indexOf(G.step) + d;
@@ -1758,7 +1759,7 @@ function guideBody(m) {
   if (G.step === 'back') return ['Is anyone paying you back?', G.ppl.map(p => { const h = G.how[p] || 'owes'; return `<div class="gback"><div class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><b class="num">${peso(pnum(G.part[p]))}</b></div><div class="seg">${[['owes', 'Will pay me'], ['paid', 'Already paid'], ['treat', 'My treat']].map(o => `<button data-ghow="${o[0]}" data-p="${esc(p)}" class="${h === o[0] ? 'on' : ''}">${o[1]}</button>`).join('')}</div>${h === 'paid' ? pick('into:' + esc(p), 'It went into', accts, G.into[p] || G.acct) : ''}</div>`; }).join('') + next()];
   if (G.k === 'borrow' && G.step === 'who') return ['Who lent you money?', `<div class="whos wrap">${ppl.map(p => face(p, G.who === p, gOwed(m, p) > 0.005 ? peso0(gOwed(m, p)) : '')).join('')}${plus}</div>` + (G.who ? next() : '')];
   if (G.k === 'borrow' && G.step === 'amt') return [`How much did ${n} lend you?`, money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + note('Notes (optional)') + next()];
-  if (G.step === 'by') return ['When will you pay it back?', `<label class="label" for="gBy">Pay back by</label><input id="gBy" type="date" data-gf="by" value="${esc(G.by || '')}">` + next() + `<button class="btn ghost" style="margin-top:10px" data-g="noday">I'm not sure yet</button>`];
+  if (G.step === 'by') return ['When will you pay it back?', `<label class="label" for="gBy">Pay back by</label>${dateBox('id="gBy" data-gf="by"', G.by)}` + next() + `<button class="btn ghost" style="margin-top:10px" data-g="noday">I'm not sure yet</button>`];
   if (G.step === 'who') { const o = p => gOwed(m, p), l = ppl.slice().sort((a, b) => (o(b) > 0.005) - (o(a) > 0.005)); return ['Who paid you?', `<div class="whos wrap">${l.map(p => face(p, G.who === p, o(p) > 0.005 ? peso0(o(p)) : '')).join('')}${plus}</div>`]; }
   if (G.step === 'landed') return ['Is the refund in your account already?', opt('yes', 'Yes, I have it', '', G.landed === 'yes') + opt('no', 'Not yet, still waiting', 'Ipon keeps it on Home so you don’t forget', G.landed === 'no')];
   if (G.step === 'acct') return ['Where did it get credited?', m.lists.accounts.map(a => opt(a, esc(a), '', G.acctSet && G.acct === a)).join('')];
@@ -1873,7 +1874,7 @@ function askFix(o) {
   const old = document.getElementById('paySheet'); if (old) old.remove();
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
   d.innerHTML = `<div class="row"><h2 id="psTitle">${esc(o.title)}</h2><button class="chip small" data-ps="x">Cancel</button></div>${o.note ? `<p class="note" style="margin:4px 2px 0">${esc(o.note)}</p>` : ''}
-    ${o.fields.map(f => `<label class="label" for="fx-${f.id}">${esc(f.label)}</label>${f.opts ? `<select id="fx-${f.id}">${f.opts.map(x => `<option value="${esc(x[0])}" ${x[0] === f.value ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select>` : `<input id="fx-${f.id}" ${f.money ? 'class="payamt num" inputmode="decimal" placeholder="0"' : f.type === 'date' ? 'type="date"' : `maxlength="${f.max || 60}" placeholder="${esc(f.ph || '')}"`} autocomplete="off" value="${esc(f.value || '')}">`}`).join('')}
+    ${o.fields.map(f => `<label class="label" for="fx-${f.id}">${esc(f.label)}</label>${f.opts ? `<select id="fx-${f.id}">${f.opts.map(x => `<option value="${esc(x[0])}" ${x[0] === f.value ? 'selected' : ''}>${esc(x[1])}</option>`).join('')}</select>` : f.type === 'date' ? dateBox(`id="fx-${f.id}"`, f.value) : `<input id="fx-${f.id}" ${f.money ? 'class="payamt num" inputmode="decimal" placeholder="0"' : `maxlength="${f.max || 60}" placeholder="${esc(f.ph || '')}"`} autocomplete="off" value="${esc(f.value || '')}">`}`).join('')}
     <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 0;color:var(--bad)" aria-live="polite"></div><button class="btn" data-ps="save">${o.save || 'Save'}</button>${o.del ? '<button class="btn ghost danger" data-ps="del" style="margin-top:8px">Remove</button>' : ''}`;
   d.oninput = () => { $('#psHint', d).textContent = ''; };
   const shut = () => { d.close(); d.remove(); }; d.oncancel = () => setTimeout(() => d.remove());
