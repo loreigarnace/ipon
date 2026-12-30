@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.39.4';
+const VERSION = '1.39.5';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -390,7 +390,7 @@ async function sync() {
   } catch (e) {
     if (e.auth) toast(e.message);
   } finally { syncing = false; }
-  render(true);
+  bgRender();
   if (more) return sync();
 }
 function enqueue(kind, body) { if (kind === 'log' || kind === 'edit' || kind === 'del') LS.set('logAt', Date.now()); const q = LS.get('queue', []); q.push({ id: uid(), kind, body }); LS.set('queue', q); sync(); }
@@ -418,7 +418,8 @@ function bubble(m) {
 }
 let pendingClip = null, pendingLevel = false;
 const SFX = new Audio('sfx/levelup.mp3'); SFX.preload = 'auto';
-function ding() { try { SFX.currentTime = 0; SFX.volume = 0.7; SFX.play().catch(() => {}); } catch (e) {} }
+function audioAs(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {} } // iPhone: 'ambient' plays over your music and obeys the silent switch
+function ding() { audioAs('ambient'); try { SFX.currentTime = 0; SFX.volume = 0.7; SFX.play().catch(() => {}); } catch (e) {} }
 function xp() { return LS.get('xp', 0); }
 function gainXp(n) { LS.set('xp', xp() + (n || 1)); pendingLevel = true; }
 function levelUp(n) {
@@ -538,6 +539,11 @@ function fitPad() {
   const top = innerHeight - parseFloat(getComputedStyle(save).bottom) - save.offsetHeight, over = pad.getBoundingClientRect().bottom + scrollY + 6 - top; // where Save sits, and how far the keys run past it
   const fit = Math.floor(h - over / 4); if (over > 0 && fit >= 36) keys.forEach(k => k.style.setProperty('height', fit + 'px', 'important')); // too small to tap: leave them and let the page scroll
 }
+// A redraw nobody asked for (timer, coming back to the app) must not throw away a picture being picked or a receipt being typed
+let PICK = null;
+document.addEventListener('click', e => { if (e.target.matches && e.target.matches('input[type=file]')) PICK = e.target; }, true);
+['change', 'cancel'].forEach(k => document.addEventListener(k, e => { if (e.target === PICK) PICK = null; }, true));
+function bgRender() { if ((PICK && PICK.isConnected) || (route === 'scan' && SC.kind !== 'check')) return; return render(true); }
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
   document.body.classList.toggle('welcome', route === 'intake');
@@ -1099,7 +1105,7 @@ function viewScan(m) {
   if (SC.kind === 'shot') return `<div class="row"><h1>Scan</h1><button class="chip" data-go-in="log">Back</button></div>${tabs}
   <div class="card scanhelp"><b>Log from a screenshot</b><ol>
     <li>Take a screenshot of the payment in your bank or e-wallet app (GCash, Maya, RCBC…).</li>
-    <li>Tap <b>Choose screenshot</b> and pick it.</li>
+    <li>Tap <b>Choose screenshot</b>, pick it, then tap ✓ if it shows.</li>
     <li>Ipon fills in the entry. Check it, fix anything, then tap <b>Save</b>.</li></ol>
     <div class="muted" style="font-size:13px">Ipon reads it right on your phone. The picture is never sent or kept.</div></div>
   <label class="btn" style="display:block;text-align:center;margin-top:10px">${SC.busy ? 'Reading…' : 'Choose screenshot'}<input type="file" id="shotIn" accept="image/*" hidden ${SC.busy ? 'disabled' : ''}></label>`;
@@ -2549,7 +2555,7 @@ function playIntro(again) {
     <button class="btn ivgo" data-iv="done" hidden>${again ? 'Done' : S.mode ? 'Open my Ipon' : 'Get started'}</button></div>`;
   const v = $('video', d), play = $('.ivplay', d), snd = $('[data-iv="sound"]', d), go = $('.ivgo', d);
   let url = '', late = 0; v.muted = true; v.setAttribute('muted', '');
-  const sound = on => { v.muted = !on; if (on) v.volume = 1; snd.classList.toggle('on', on); $('span', snd).textContent = on ? 'Sound on' : 'Tap for sound'; };
+  const sound = on => { if (on) audioAs('auto'); v.muted = !on; if (on) v.volume = 1; snd.classList.toggle('on', on); $('span', snd).textContent = on ? 'Sound on' : 'Tap for sound'; };
   const end = keep => { // keep = it never got to play, so try again next time
     if (INTRO !== d) return; INTRO = null; clearTimeout(late); v.pause(); v.removeAttribute('src'); v.load(); if (url) URL.revokeObjectURL(url);
     if (!keep && !S.intro) { S.intro = 1; saveSettings(); if (window.caches) caches.open(SEENBOX).then(c => c.put('intro-seen', new Response('1'))).catch(() => {}); }
@@ -2566,8 +2572,8 @@ function playIntro(again) {
   if (!sw) { v.src = 'ipon/intro.mp4?3'; start(); } else fetch('ipon/intro.mp4?3').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
 }
 let TOUR = null, TOURASKED = false;
-function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks again next time
-  if (TOURASKED || TOUR || S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+function tourAsk() { // once for everybody, after setup or the next time they open Ipon. "Later" asks once more on another day, then stops
+  if (TOURASKED || TOUR || S.tour || (S.tourLater || {}).on === todayYmd() || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
   TOURASKED = true; startTour(true);
 }
 function tourSteps(m) {
@@ -2637,7 +2643,8 @@ function tourFrame() { // follows the button even when the screen redraws or scr
     set(p[4], l, t, T.on.tap || T.on.free ? 0 : R - l, B - t); set(ring, l, t, R - l, B - t); ring.hidden = false;
     const h = b.offsetHeight; top = B + 14 + h < H - 10 ? B + 14 : t - 14 - h > 10 ? t - 14 - h : H - h - 14;
   } else { set(p[0], 0, 0, W, H); [1, 2, 3, 4].forEach(k => set(p[k], 0, 0, 0, 0)); ring.hidden = true; top = (H - b.offsetHeight) / 2; }
-  T.el.classList.toggle('lit', e.length > 0); const y = Math.round(top) + 'px'; if (b.style.top !== y) b.style.top = y;
+  T.el.classList.toggle('lit', e.length > 0); const am = String(!e.length); if (b.getAttribute('aria-modal') !== am) b.setAttribute('aria-modal', am); // VoiceOver must reach the lit button
+  const y = Math.round(top) + 'px'; if (b.style.top !== y) b.style.top = y;
   const nx = T.on && T.on.ready && $('[data-tour="next"]', T.el); if (nx) nx.disabled = !T.on.ready();
   requestAnimationFrame(tourFrame);
 }
@@ -2646,14 +2653,15 @@ function tourClick(ev) {
   const b = ev.target.closest('[data-tour]'), s = T.on;
   if (b) {
     ev.preventDefault(); ev.stopPropagation(); if (b.disabled || T.busy) return b.dataset.tour === 'skip' ? endTour(true) : undefined;
-    const a = b.dataset.tour; return a === 'next' ? tourStep(T.i + 1) : endTour(a !== 'later', a === 'skip');
+    const a = b.dataset.tour; return a === 'next' ? tourStep(T.i + 1) : a === 'later' ? laterTour() : endTour(true, a === 'skip');
   }
   const hit = s && !T.busy && ev.target.closest(s.tap || s.free || '#none');
   if (hit && s.free) return;
   if (!hit || s.fake) { ev.preventDefault(); ev.stopPropagation(); }
   if (hit) { T.busy = true; const i = T.i; setTimeout(() => { if (TOUR === T && T.i === i) tourStep(i + 1); }, s.fake ? 60 : 320); }
 }
-function tourKey(ev) { if (ev.key === 'Escape') { ev.preventDefault(); endTour(TOUR.i >= 0, TOUR.i >= 0); } }
+function tourKey(ev) { if (ev.key === 'Escape') { ev.preventDefault(); if (TOUR.i < 0 && $('[data-tour="later"]', TOUR.el)) laterTour(); else endTour(TOUR.i >= 0, TOUR.i >= 0); } }
+function laterTour() { const n = ((S.tourLater || {}).n || 0) + 1; S.tourLater = { n, on: todayYmd() }; saveSettings(); endTour(n > 1, n > 1); }
 function endTour(done, skipped) {
   const T = TOUR; if (!T) return; TOUR = null; T.el.remove(); F = null; BT = 'pay';
   document.removeEventListener('click', tourClick, true); document.removeEventListener('keydown', tourKey, true);
@@ -2668,7 +2676,7 @@ function go(r) { if (r !== route) OPEN = {}; route = r; if (location.hash !== '#
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('[data-go]'); if (b && S.mode) { if (b.dataset.go === 'log') F = null; go(b.dataset.go); } };
 window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r && r !== route) go(r); });
 window.addEventListener('online', sync);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { render(true); sync(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { bgRender(); sync(); } });
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 120000);
 if ('serviceWorker' in navigator) {
   // get updates on the next open: check for a new version, and reload once when it takes over
