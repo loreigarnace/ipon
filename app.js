@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.39.3';
+const VERSION = '1.39.4';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -787,7 +787,10 @@ function ago(iso) { const s = (Date.now() - new Date(iso)) / 1000; return s < 90
 
 // log form state survives re-renders
 let F = null;
-function newForm(m) { return { amt: '', type: 'Mine', cat: '', acct: S.lastAccount || m.lists.accounts[0] || 'Cash', who: '', what: '', date: m.today }; }
+// Before the first spend, start on an account that has a balance: a spend from one without it would not lower what is left.
+function startAcct(m, list) { const own = (m.balances || []).filter(x => !isCredit(x.account)).map(x => x.account), l = list || m.lists.accounts; return l.indexOf(S.lastAccount) >= 0 ? S.lastAccount : l.find(a => own.indexOf(a) >= 0) || l[0] || 'Cash'; }
+function noBal(m, a) { const b = m.balances || []; return b.length > 0 && !b.some(x => x.account === a); }
+function newForm(m) { return { amt: '', type: 'Mine', cat: '', acct: startAcct(m), who: '', what: '', date: m.today }; }
 function usageSort(list, key) { const u = LS.get('usage', {})[key] || {}; return list.slice().sort((a, b) => (u[b] || 0) - (u[a] || 0)); }
 const NOT_SPEND = /income|payback|vex pay|loan or fronted|salary|commission|goodwill|gift \/ /i;
 const IN_DEFAULTS = ['Salary', 'Commission', 'Gift / goodwill', 'Other income'];
@@ -1079,7 +1082,7 @@ function viewScan(m) {
       <input id="srAmt" inputmode="decimal" value="${r.total}" style="font-size:30px;font-weight:750;margin:6px 0">
       <div class="label">What was it for?</div><input id="srWhat" value="${esc(r.merchant)}" placeholder="Like Jollibee lunch">
       <div class="label">Spent on</div>${catSel('r', r.category)}
-      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === S.lastAccount ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === startAcct(m) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
       <button class="btn" style="margin-top:12px" data-act="scanSaveReceipt">Save ${peso(r.total)}</button></div>`
       : `<div class="card">I couldn't find a total. Try scanning again closer to the TOTAL line, or type it on the + screen.</div>`;
   }
@@ -1087,7 +1090,7 @@ function viewScan(m) {
     out = SC.res.length ? `<div class="card" style="padding:6px 14px">${SC.res.map((x, i) => `<div class="item" style="flex-wrap:wrap"><div class="grow"><input data-swhat="${i}" value="${esc(x.what)}"></div>
       <input data-samt="${i}" inputmode="decimal" value="${x.amount}" style="width:100px;text-align:right"><div style="flex-basis:100%">${catSel(i, x.category)}</div>
       <button class="muted" data-sdel="${i}" aria-label="Remove">Remove</button></div>`).join('')}</div>
-      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === S.lastAccount ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+      <div class="label">Paid from</div><select id="srAcct">${m.lists.accounts.map(a => `<option ${a === startAcct(m) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
       <button class="btn" style="margin-top:12px" data-act="scanSaveList">Add all ${SC.res.length} (${peso(SC.res.reduce((t, x) => t + (+x.amount || 0), 0))})</button>`
       : `<div class="card">I couldn't find any amounts. Each line needs a number, like "bigas 250".</div>`;
   }
@@ -1149,7 +1152,7 @@ function checkView(m, tabs) {
     <li>Take a screenshot. Scroll and take more if you want to go further back.</li>
     <li>Pick the account below, then tap <b>Choose screenshots</b>.</li></ol>
     <div class="muted" style="font-size:13px">Ipon shows what's already logged and what's missing. It reads the pictures on your phone; they're never sent or kept.</div></div>
-  <div class="label">Which account is this?</div><select id="ckAcct">${accts.map(a => `<option ${a === (SC.acct || S.lastAccount) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+  <div class="label">Which account is this?</div><select id="ckAcct">${accts.map(a => `<option ${a === (SC.acct || startAcct(m)) ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
   <label class="btn" style="display:block;text-align:center;margin-top:10px">${SC.busy || SC.wait ? 'Reading…' : 'Choose screenshots'}<input type="file" id="ckIn" accept="image/*" multiple hidden ${SC.busy ? 'disabled' : ''}></label>`}`;
 }
 async function ckSave(m) {
@@ -1525,7 +1528,7 @@ function askPay(m, it) { // it: item, amount, from, sec, done() ticks it; done i
   const net = netDue(m, it), plan = r2(Math.max(0, net.amount));
   const accts = m.lists.accounts.filter(a => a !== card), used = (S.payAcct || {})[it.item], from = String(it.from || '').toLowerCase();
   const named = accts.filter(a => from.indexOf(a.toLowerCase()) >= 0).sort((a, b) => from.indexOf(a.toLowerCase()) - from.indexOf(b.toLowerCase()))[0];
-  const acct = accts.indexOf(used) >= 0 ? used : named || (accts.indexOf(S.lastAccount) >= 0 ? S.lastAccount : accts[0] || 'Cash');
+  const acct = accts.indexOf(used) >= 0 ? used : named || startAcct(m, accts);
   const cats = m.lists.categories.filter(c => !NOT_SPEND.test(c)), cat = payCat(m, it.item, it.sec, it.from), dup = alreadyLogged(m, plan, it.item, cat);
   const days = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => addDays(m.today, -i)), dayName = (d, i) => i === 0 ? 'Today' : i === 1 ? 'Yesterday' : niceDate(d);
   const pick = (id, label, opts, cur) => `<label class="pick"><span>${label}</span><b>${esc((opts.find(o => o[0] === cur) || ['', 'Pick one'])[1])}</b><select id="${id}">${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === cur ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>`;
@@ -2360,7 +2363,8 @@ async function saveEntry(m) {
   else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
   const u = LS.get('usage', {}); u.cat = u.cat || {}; u.acct = u.acct || {}; if (F.cat) u.cat[F.cat] = (u.cat[F.cat] || 0) + 1; u.acct[F.acct] = (u.acct[F.acct] || 0) + 1; LS.set('usage', u);
   if (F.type === "Mine" || !S.lastAccount) S.lastAccount = F.acct; saveSettings(); // paying for someone from Maya must not make Maya the default for your own spending
-  toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : ''));
+  const bare = !isIn && F.type !== 'Transfer' && noBal(m, F.acct);
+  toast('Saved ' + peso(amount) + (S.mode === 'sheet' && !navigator.onLine ? ' · will send when online' : '') + (bare ? `. ${F.acct} has no balance yet. Add it in Me so your totals are right.` : ''), bare ? 6000 : 0);
   F = null; pendingClip = 'ipon/v02-happy.mp4?2'; gainXp(1);
   if (S.partnerConn) setTimeout(sync, 500);
   go('today');
@@ -2451,7 +2455,7 @@ async function fromShot(m, file) {
   if (!r.amount) { render(true); return toast("I couldn't find an amount. Type it on the + screen."); }
   const isIn = r.dir === 'in';
   const cats = isIn ? inCats(m) : m.lists.categories;
-  F = { ...newForm(m), amt: String(r.amount), type: isIn ? 'Income' : 'Mine', cat: cats.indexOf(r.category) >= 0 ? r.category : '', acct: r.account || S.lastAccount || m.lists.accounts[0] || 'Cash',
+  F = { ...newForm(m), amt: String(r.amount), type: isIn ? 'Income' : 'Mine', cat: cats.indexOf(r.category) >= 0 ? r.category : '', acct: r.account || startAcct(m),
         who: '', what: r.who ? (isIn ? 'From ' : 'To ') + r.who : '', date: r.date || m.today, shot: true };
   go('log');
 }
@@ -2659,7 +2663,7 @@ function endTour(done, skipped) {
 
 // ---------------- shell ----------------
 let toastT = null;
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
+function toast(msg, ms) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms || 2600); }
 function go(r) { if (r !== route) OPEN = {}; route = r; if (location.hash !== '#' + r) history.replaceState(null, '', '#' + r); window.scrollTo(0, 0); render(); if (r === 'today') setTimeout(bwAsk, 500); }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('[data-go]'); if (b && S.mode) { if (b.dataset.go === 'log') F = null; go(b.dataset.go); } };
 window.addEventListener('hashchange', () => { const r = location.hash.slice(1); if (r && r !== route) go(r); });
