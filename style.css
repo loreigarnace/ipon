@@ -474,3 +474,4 @@ body.arrbot #screen { padding-bottom: 116px !important; } @media (max-height: 56
 /* Ipon in small rounded pictures: all of him, hair and feet, never cut by the corners */
 .mecard img[src*="ipon/"], .insthd > img { object-fit: contain; padding: 2px; background: #fff; }
 #tour .tb1 img { object-fit: contain; width: 46px; height: 46px; padding: 3px; background: #fff; }
+.seg.forseg.tri button { padding-left: 4px; padding-right: 4px; font-size: clamp(12.5px, 3.6vw, 15px); white-space: nowrap; }
