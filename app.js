@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.41.2';
+const VERSION = '1.41.3';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -2671,7 +2671,19 @@ function shareData(m, rows) { // the same totals as Insights, Bills and Money
   return { coL, coM, coSay, coT: tot(coL), month: m.today.slice(0, 7), today: m.today, name: S.name || '', ins, outs, lent, cats, acctL, cardL, inT: tot(ins), outT: tot(outs), pie, open: open.sort((x, y) => y.left - x.left).map(r => [r.item, r2(r.left)]), openT: r2(open.reduce((t, r) => t + r.left, 0)), paidN: paid.length, paidT: r2(paid.reduce((t, r) => t + r.amt, 0)),
     keep: +b.keep || 0, hold: +b.hold || 0, have, hasBal: bal.length > 0, cards: tot(cardL), owe, oweT: tot(owe), owed, owedT: tot(owed) };
 }
-const SHC = { bg: '#fbf7f2', card: '#ffffff', ink: '#2a241d', soft: '#7a6f63', line: '#ece4da', good: '#0c8246', bad: '#cf3527', s: ['#a59a8d', '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'] }; // always the light look, so it reads the same in any chat
+const SHC = { bg: '#fbf7f2', card: '#ffffff', ink: '#2a241d', soft: '#5f554a', line: '#ece4da', good: '#0a6b39', bad: '#b3271b', s: ['#a59a8d', '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'] }; // always the light look, so it reads the same in any chat
+// each part of the picture: [strong colour, soft card colour, little white drawing on a 24 grid]
+const SHT = {
+  flow: ['#0b7a70', '#dcf3ef', 'M8 19V5M4 9l4-4 4 4M16 5v14M12 15l4 4 4-4'],
+  spend: ['#b84e0c', '#fde8d7', 'M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z'],
+  bills: ['#83600a', '#faefc4', 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6'],
+  have: ['#1f5fb8', '#deebfc', 'M4 7h15v12H4zM4 7l11-3v3M15 13h4'],
+  cards: ['#ad2d68', '#fce1ec', 'M3 6h18v12H3zM3 10.5h18M6 14.5h4'],
+  co: ['#6040bf', '#e9e2fc', 'M3 8h18v11H3zM9 8V5h6v3M3 13h18'],
+  lent: ['#48596f', '#e3e8ef', 'M4 9h15M15 5l4 4-4 4M20 16H5M9 12l-4 4 4 4'],
+  owe: ['#b3321f', '#fde0db', 'M6 18L18 6M9 6h9v9'],
+  owed: ['#1d7038', '#dcf3de', 'M18 6L6 18M15 18H6V9'],
+};
 function drawShare(c, d, off, img) { // draws top to bottom and returns the height it used
   const W = 1080, P = 48, IN = 44, X = P + IN, R = W - P - IN; let y = 56;
   const font = (px, w) => { c.font = `${w || 400} ${px}px -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", Arial, sans-serif`; };
@@ -2679,44 +2691,45 @@ function drawShare(c, d, off, img) { // draws top to bottom and returns the heig
   const wrap = (t, w) => { font(32, 400); const o = []; let ln = ''; t.split(' ').forEach(k => { const n = ln ? ln + ' ' + k : k; if (ln && c.measureText(n).width > w) { o.push(ln); ln = k; } else ln = n; }); return o.concat(ln); };
   const text = (t, x, yy, px, w, col, al, max) => { font(px, w); c.fillStyle = col || SHC.ink; c.textAlign = al || 'left'; c.textBaseline = 'alphabetic'; c.fillText(max ? fit(t, max) : t, x, yy); };
   const box = (x, yy, w, h, r, col) => { c.fillStyle = col; c.beginPath(); c.moveTo(x + r, yy); c.arcTo(x + w, yy, x + w, yy + h, r); c.arcTo(x + w, yy + h, x, yy + h, r); c.arcTo(x, yy + h, x, yy, r); c.arcTo(x, yy, x + w, yy, r); c.closePath(); c.fill(); };
-  const card = (h, body) => { box(P, y, W - 2 * P, h, 40, SHC.card); const top = y; body(top); y = top + h + 28; };
+  const head = (k, title, t) => { const q = SHT[k]; box(X, t + 28, 60, 60, 18, q[0]); c.save(); c.translate(X + 10, t + 38); c.scale(40 / 24, 40 / 24); c.lineWidth = 2; c.lineCap = c.lineJoin = 'round'; c.strokeStyle = '#ffffff'; c.stroke(new Path2D(q[2])); c.restore(); text(title, X + 80, t + 72, 40, 720, q[0]); };
+  const card = (h, k, body) => { box(P, y, W - 2 * P, h, 40, SHT[k][1]); const top = y; body(top); y = top + h + 28; };
   const row = (n, v, yy, o) => { o = o || {}; font(36, 650); const vw = c.measureText(peso0(v)).width; text(n, X + (o.dot ? 40 : 0), yy, 36, o.w || 400, o.w ? SHC.ink : SHC.soft, 'left', R - X - vw - 30 - (o.dot ? 40 : 0)); if (o.dot) box(X, yy - 24, 24, 24, 8, o.dot); text(peso0(v), R, yy, 36, 650, o.col || SHC.ink, 'right'); };
-  const list = (title, total, col, items, foot) => { const l = items, n = l.length, fl = [].concat(foot || []).filter(Boolean).reduce((a, t) => a.concat(wrap(t, R - X)), []), h = 112 + n * 60 + fl.length * 46 + (fl.length ? 14 : 0) + (n || fl.length ? 14 : 0);
-    card(h, t => { text(title, X, t + 72, 40, 700); if (total !== null) text(peso0(total), R, t + 72, 44, 750, col, 'right'); let r = t + 144; l.forEach(x => { row(x[0], x[1], r); r += 60; }); fl.forEach(t2 => { text(t2, X, r, 32, 400, SHC.soft); r += 46; }); }); };
+  const list = (k, title, total, col, items, foot) => { const l = items, n = l.length, fl = [].concat(foot || []).filter(Boolean).reduce((a, t) => a.concat(wrap(t, R - X)), []), h = 112 + n * 60 + fl.length * 46 + (fl.length ? 14 : 0) + (n || fl.length ? 14 : 0);
+    card(h, k, t => { head(k, title, t); if (total !== null) text(peso0(total), R, t + 72, 44, 750, col, 'right'); let r = t + 144; l.forEach(x => { row(x[0], x[1], r); r += 60; }); fl.forEach(t2 => { text(t2, X, r, 32, 400, SHC.soft); r += 46; }); }); };
   c.fillStyle = SHC.bg; c.fillRect(0, 0, W, c.canvas.height);
   if (img) { c.save(); box(P, y, 168, 168, 44, '#ffffff'); c.clip(); c.drawImage(img, P, y, 168, 168); c.restore(); }
   text(monthName(d.month), P + 200, y + 82, 66, 780, SHC.ink, 'left', W - 2 * P - 200);
   text((d.name ? d.name + "'s money" : 'My money') + ', as of ' + shortDay(d.today), P + 200, y + 134, 36, 400, SHC.soft, 'left', W - 2 * P - 200); y += 208;
   if (!off.flow) {
     const n = d.ins.length + d.outs.length;
-    card(290 + n * 60 + (d.ins.length ? 16 : 0) + (d.outs.length ? 16 : 0) + 66, t => {
-      const mid = W / 2 + 20; text('Money in', X, t + 68, 36, 400, SHC.soft); text(peso0(d.inT), X, t + 136, 62, 780, SHC.good, 'left', mid - X - 30); text('Money out', mid, t + 68, 36, 400, SHC.soft); text(peso0(d.outT), mid, t + 136, 62, 780, SHC.ink, 'left', R - mid);
-      const mx = Math.max(1, d.inT, d.outT), w = v => Math.max(12, (R - X) * v / mx); box(X, t + 168, R - X, 18, 9, SHC.line); if (d.inT) box(X, t + 168, w(d.inT), 18, 9, '#14a358'); box(X, t + 198, R - X, 18, 9, SHC.line); if (d.outT) box(X, t + 198, w(d.outT), 18, 9, '#f08a2c');
+    card(290 + n * 60 + (d.ins.length ? 16 : 0) + (d.outs.length ? 16 : 0) + 66 + 84, 'flow', t => {
+      head('flow', 'In and out', t); t += 84; const mid = W / 2 + 20; text('Money in', X, t + 68, 36, 400, SHC.soft); text(peso0(d.inT), X, t + 136, 62, 780, SHC.good, 'left', mid - X - 30); text('Money out', mid, t + 68, 36, 400, SHC.soft); text(peso0(d.outT), mid, t + 136, 62, 780, SHC.ink, 'left', R - mid);
+      const mx = Math.max(1, d.inT, d.outT), w = v => Math.max(12, (R - X) * v / mx); box(X, t + 168, R - X, 18, 9, '#ffffff'); if (d.inT) box(X, t + 168, w(d.inT), 18, 9, '#14a358'); box(X, t + 198, R - X, 18, 9, '#ffffff'); if (d.outT) box(X, t + 198, w(d.outT), 18, 9, '#f08a2c');
       let r = t + 276; if (d.ins.length) { d.ins.forEach(x => { row(x[0], x[1], r, { dot: '#14a358' }); r += 60; }); r += 16; } if (d.outs.length) { d.outs.forEach(x => { row(x[0], x[1], r, { dot: '#f08a2c' }); r += 60; }); r += 16; }
-      c.fillStyle = SHC.line; c.fillRect(X, r - 44, R - X, 2); const net = Math.round(d.inT) - Math.round(d.outT); row(!net ? 'Difference' : net > 0 ? 'More in than out' : 'More out than in', Math.abs(net), r + 14, { w: 700, col: net >= 0 ? SHC.good : SHC.bad });
+      c.fillStyle = '#b9ddd7'; c.fillRect(X, r - 44, R - X, 2); const net = Math.round(d.inT) - Math.round(d.outT); row(!net ? 'Difference' : net > 0 ? 'More in than out' : 'More out than in', Math.abs(net), r + 14, { w: 700, col: net >= 0 ? SHC.good : SHC.bad });
     });
   }
   if (!off.spend) {
     const p = d.pie, n = p.parts.length, k = d.cats.length;
-    if (!p.total) card(150, t => { text('Spending', X, t + 72, 40, 700); text('Nothing spent yet.', X, t + 122, 34, 400, SHC.soft); });
-    else card(112 + 380 + k * 60 + 20, t => {
-      text('Where it went', X, t + 72, 40, 700); const cx = W / 2, cy = t + 280, rad = 138; let a = -Math.PI / 2; const gap = n > 1 ? 0.018 : 0;
+    if (!p.total) card(166, 'spend', t => { head('spend', 'Spending', t); text('Nothing spent yet.', X, t + 136, 34, 400, SHC.soft); });
+    else card(112 + 380 + k * 60 + 20, 'spend', t => {
+      head('spend', 'Where it went', t); const cx = W / 2, cy = t + 280, rad = 138; let a = -Math.PI / 2; const gap = n > 1 ? 0.018 : 0;
       p.parts.forEach(x => { const len = x.v / p.total * Math.PI * 2; c.beginPath(); c.arc(cx, cy, rad, a + gap / 2, Math.max(a + gap / 2 + 0.005, a + len - gap / 2)); c.lineWidth = 54; c.lineCap = 'butt'; c.strokeStyle = SHC.s[x.s] || SHC.s[0]; c.stroke(); a += len; });
       text('Spent', cx, cy - 18, 32, 400, SHC.soft, 'center'); let px = 46; for (font(px, 780); px > 20 && c.measureText(peso0(p.total)).width > 196; font(px, 780)) px--; text(peso0(p.total), cx, cy + 34, px, 780, SHC.ink, 'center');
       let r = t + 524; d.cats.forEach(x => { row(x[0] + ', ' + (x[1] / p.total < 0.01 ? 'under 1' : Math.round(x[1] / p.total * 100)) + '%', x[1], r, { dot: SHC.s[x[2]] || SHC.s[0] }); r += 60; });
     });
   }
-  if (!off.bills) list('Bills still to pay', d.openT, d.openT ? SHC.bad : SHC.good, d.open, d.paidN ? `${d.paidN} already paid, ${peso0(d.paidT)}` : d.open.length ? '' : 'No bills this month.');
+  if (!off.bills) list('bills', 'Bills still to pay', d.openT, d.openT ? SHC.bad : SHC.good, d.open, d.paidN ? `${d.paidN} already paid, ${peso0(d.paidT)}` : d.open.length ? '' : 'No bills this month.');
   if (!off.have && (d.hasBal || d.keep)) {
     const of = [d.keep ? peso0(d.keep) + ' of this is savings' : '', d.hold ? peso0(d.hold) + " is work or other people's money" : ''].filter(Boolean).join(', ');
-    if (d.hasBal) list('In my accounts now', d.have, SHC.ink, d.acctL, of); else list('Savings I keep aside', d.keep, SHC.good, []);
-    if (d.cardL.length) list('Owed on credit cards', d.cards, SHC.bad, d.cardL);
+    if (d.hasBal) list('have', 'In my accounts now', d.have, SHC.ink, d.acctL, of); else list('have', 'Savings I keep aside', d.keep, SHC.good, []);
+    if (d.cardL.length) list('cards', 'Owed on credit cards', d.cards, SHC.bad, d.cardL);
   }
-  if (!off.co && (d.coL.length || d.coM.length)) list('Company money', d.coL.length ? d.coT : null, SHC.ink, d.coL.concat(d.coM), [d.coSay, d.coL.length && d.hasBal && !off.have ? peso0(d.have + d.coT) + ' together with my own accounts.' : '']);
+  if (!off.co && (d.coL.length || d.coM.length)) list('co', 'Company money', d.coL.length ? d.coT : null, SHC.ink, d.coL.concat(d.coM), [d.coSay, d.coL.length && d.hasBal && !off.have ? peso0(d.have + d.coT) + ' together with my own accounts.' : '']);
   const lent = d.lent.filter(x => !(/borrowed|I paid back/.test(x[0]) ? off.owe : off.owed));
-  if (lent.length) list('Utang this month', null, '', lent, 'Not counted as income or spending.');
-  if (!off.owe) list('I owe', d.oweT, d.oweT ? SHC.bad : SHC.good, d.owe, d.owe.length ? '' : 'Nobody right now.');
-  if (!off.owed) list('Owed to me', d.owedT, SHC.good, d.owed, d.owed.length ? '' : 'Nobody right now.');
+  if (lent.length) list('lent', 'Utang this month', null, '', lent, 'Not counted as income or spending.');
+  if (!off.owe) list('owe', 'I owe', d.oweT, d.oweT ? SHC.bad : SHC.good, d.owe, d.owe.length ? '' : 'Nobody right now.');
+  if (!off.owed) list('owed', 'Owed to me', d.owedT, SHC.good, d.owed, d.owed.length ? '' : 'Nobody right now.');
   text('Made with Ipon', W / 2, y + 26, 30, 400, SHC.soft, 'center');
   return y + 66;
 }
