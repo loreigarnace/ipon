@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.39.1';
+const VERSION = '1.39.2';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -531,6 +531,13 @@ function askFace(name) {
 }
 const fold = (id, title, val, body, small, look) => `<details class="fold" id="${id}" data-d="${id}"><summary>${icon(look || LOOK[id])}<span class="grow">${title}${small ? `<small>${small}</small>` : ''}</span>${val ? `<b class="num">${val}</b>` : ''}</summary><div class="inner">${body}</div></details>`;
 const line = (l, v, color, hue) => `<div class="mrow">${hue ? `<i class="key c-${hue}"></i>` : ''}<span>${l}</span><b class="num"${color ? ` style="color:var(--${color})"` : ''}>${v}</b></div>`;
+// The number pad always ends above Save: on a phone where the page is a little too tall, the keys get shorter instead of hiding under it
+function fitPad() {
+  const pad = $('#screen .pad'), save = $('#screen .btn[data-act="save"]'); if (!pad || !save || getComputedStyle(save).position !== 'sticky') return;
+  const keys = [...pad.children], h = keys[0].offsetHeight;
+  const top = innerHeight - parseFloat(getComputedStyle(save).bottom) - save.offsetHeight, over = pad.getBoundingClientRect().bottom + scrollY + 6 - top; // where Save sits, and how far the keys run past it
+  const fit = Math.floor(h - over / 4); if (over > 0 && fit >= 36) keys.forEach(k => k.style.setProperty('height', fit + 'px', 'important')); // too small to tap: leave them and let the page scroll
+}
 async function render(keepScroll) {
   if (!S.mode) return renderWelcome();
   document.body.classList.toggle('welcome', route === 'intake');
@@ -546,6 +553,7 @@ async function render(keepScroll) {
   if (keepScroll && (route === 'intake' || route === 'settings')) document.querySelectorAll('#screen input[id], #screen input[data-bal]').forEach(el => { if (el.type !== 'file' && el.value !== el.defaultValue) typed[el.id || 'b:' + el.dataset.bal] = el.value; }); // only what you typed
   ROWS = []; EA = [];
   $('#screen').innerHTML = fn(m);
+  fitPad();
   Object.keys(typed).forEach(k => { const el = k.startsWith('b:') ? document.querySelector(`[data-bal="${CSS.escape(k.slice(2))}"]`) : document.getElementById(k); if (el) el.value = typed[k]; });
   if (GOTO) OPEN[GOTO] = 1;
   document.querySelectorAll('#screen details[data-d]').forEach(d => { d.open = !!OPEN[d.dataset.d]; d.ontoggle = () => { if (d.open) OPEN[d.dataset.d] = 1; else delete OPEN[d.dataset.d]; }; });
