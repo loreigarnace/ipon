@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.41.0';
+const VERSION = '1.41.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -2640,15 +2640,17 @@ function playIntro(again) {
   if (!sw) { v.src = 'ipon/intro.mp4?3'; start(); } else fetch('ipon/intro.mp4?3').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
 }
 // ---- Share my month: a picture of this month, drawn on the phone. It leaves the phone only when the person shares it ----
-const SHAREPARTS = [['flow', 'In and out'], ['spend', 'Spending'], ['bills', 'Bills'], ['have', 'Savings and balance'], ['owe', 'What I owe'], ['owed', 'Owed to me']];
+const SHAREPARTS = [['flow', 'In and out'], ['spend', 'Spending'], ['bills', 'Bills'], ['have', 'Balances and savings'], ['owe', 'What I owe'], ['owed', 'Owed to me']];
 const OWEDTO = /^owed to (.+)$/i;
 function shareData(m, rows) { // the same totals as Insights, Bills and Money
   const co = m.budget && m.budget.co || [], mine = r => co.indexOf(r.account) < 0, sum = (a, k) => r2(a.reduce((t, r) => t + (+r[k] || 0), 0)), kept = l => l.filter(x => x[1] > 0.004);
   const spend = spendRows(rows), pie = pieParts(spend), accts = (m.lists.accounts || []).concat((m.balances || []).map(x => x.account));
   const own = rows.filter(mine), inn = own.filter(r => +r.in > 0);
   const sent = own.filter(r => r.type === 'Transfer' && +r.out > 0 && r.who && !isCredit(r.who) && accts.indexOf(r.who) < 0 && spend.indexOf(r) < 0);
-  const ins = kept([['Income', sum(inn.filter(r => r.type === 'Income'), 'in')], ['People paid me back', sum(inn.filter(r => r.type === 'Payback'), 'in')], ['I borrowed', sum(inn.filter(isLoan), 'in')], ['Refunds and other', sum(inn.filter(r => ['Income', 'Payback', 'Transfer'].indexOf(r.type) < 0), 'in')]]);
-  const outs = kept([['Spending', r2(pie.total)], ['Paid for other people', sum(own.filter(r => r.type === 'Fronted'), 'out')], ['Paid back what I borrowed', sum(own.filter(isLoan), 'out')], ['Sent to other people', sum(sent, 'out')]]);
+  const ins = kept([['Income', sum(inn.filter(r => r.type === 'Income'), 'in')], ['Refunds and other', sum(inn.filter(r => ['Income', 'Payback', 'Transfer'].indexOf(r.type) < 0), 'in')]]);
+  const outs = kept([['Spending', r2(pie.total)], ['Sent to other people', sum(sent, 'out')]]);
+  const lent = kept([['I paid for other people', sum(own.filter(r => r.type === 'Fronted'), 'out')], ['People paid me back', sum(inn.filter(r => r.type === 'Payback'), 'in')], ['I borrowed', sum(inn.filter(isLoan), 'in')], ['I paid back', sum(own.filter(isLoan), 'out')]]); // utang only moves money around, so it is never income or spending
+  const cats = pie.parts.filter(x => !x.rest).map(x => [x.c, x.v, x.s]).concat(...pie.parts.filter(x => x.rest).map(x => x.rest.map(k => [k, r2(spend.filter(q => realCat(q) === k).reduce((t, q) => t + (+q.out || 0), 0)), 0])));
   const tot = l => r2(l.reduce((t, x) => t + x[1], 0));
   const pr = m.payables ? payRows(m, m.today.slice(0, 7)) : [], local = m.local ? (m.bills && m.bills.dueSoon || []).map(x => ({ item: x.item, amt: +x.amount || 0, left: +x.amount || 0, done: false })) : [];
   const all = pr.concat(local), debt = r => r.loan || OWEDTO.test(r.item), bill = all.filter(r => !debt(r)), open = bill.filter(r => !r.done && r.left > 0.004), paid = bill.filter(r => r.done);
@@ -2658,10 +2660,10 @@ function shareData(m, rows) { // the same totals as Insights, Bills and Money
   const netted = all.filter(r => r.off).map(r => r.off); // already taken off what I owe them
   const owed = kept((m.fronted && m.fronted.owesYou || []).filter(x => netted.indexOf(x.person) < 0).map(x => [x.person, r2(x.owes)])).sort((a, b) => b[1] - a[1]);
   const owe = Object.keys(by).map(k => [k, by[k]]).sort((a, b) => b[1] - a[1]);
-  const bal = m.balances || [], b = live(m.budget, m.today) ? m.budget : m.budget || {}, cards = r2(bal.filter(x => isCredit(x.account)).reduce((t, x) => t + Math.max(0, -x.balance), 0));
-  const have = r2(bal.filter(x => !isCredit(x.account) && co.indexOf(x.account) < 0).reduce((t, x) => t + x.balance, 0));
-  return { month: m.today.slice(0, 7), today: m.today, name: S.name || '', ins, outs, inT: tot(ins), outT: tot(outs), pie, open: open.sort((x, y) => y.left - x.left).map(r => [r.item, r2(r.left)]), openT: r2(open.reduce((t, r) => t + r.left, 0)), paidN: paid.length, paidT: r2(paid.reduce((t, r) => t + r.amt, 0)),
-    keep: +b.keep || 0, hold: +b.hold || 0, have, hasBal: bal.length > 0, cards, owe, oweT: tot(owe), owed, owedT: tot(owed) };
+  const bal = m.balances || [], b = live(m.budget, m.today) ? m.budget : m.budget || {}, cardL = kept(bal.filter(x => isCredit(x.account)).map(x => [x.account, r2(-x.balance)])).sort((p, q) => q[1] - p[1]);
+  const acctL = bal.filter(x => !isCredit(x.account) && co.indexOf(x.account) < 0).map(x => [x.account, r2(x.balance)]).sort((p, q) => q[1] - p[1]), have = tot(acctL);
+  return { month: m.today.slice(0, 7), today: m.today, name: S.name || '', ins, outs, lent, cats, acctL, cardL, inT: tot(ins), outT: tot(outs), pie, open: open.sort((x, y) => y.left - x.left).map(r => [r.item, r2(r.left)]), openT: r2(open.reduce((t, r) => t + r.left, 0)), paidN: paid.length, paidT: r2(paid.reduce((t, r) => t + r.amt, 0)),
+    keep: +b.keep || 0, hold: +b.hold || 0, have, hasBal: bal.length > 0, cards: tot(cardL), owe, oweT: tot(owe), owed, owedT: tot(owed) };
 }
 const SHC = { bg: '#fbf7f2', card: '#ffffff', ink: '#2a241d', soft: '#7a6f63', line: '#ece4da', good: '#0c8246', bad: '#cf3527', s: ['#a59a8d', '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'] }; // always the light look, so it reads the same in any chat
 function drawShare(c, d, off, img) { // draws top to bottom and returns the height it used
@@ -2672,8 +2674,8 @@ function drawShare(c, d, off, img) { // draws top to bottom and returns the heig
   const box = (x, yy, w, h, r, col) => { c.fillStyle = col; c.beginPath(); c.moveTo(x + r, yy); c.arcTo(x + w, yy, x + w, yy + h, r); c.arcTo(x + w, yy + h, x, yy + h, r); c.arcTo(x, yy + h, x, yy, r); c.arcTo(x, yy, x + w, yy, r); c.closePath(); c.fill(); };
   const card = (h, body) => { box(P, y, W - 2 * P, h, 40, SHC.card); const top = y; body(top); y = top + h + 28; };
   const row = (n, v, yy, o) => { o = o || {}; font(36, 650); const vw = c.measureText(peso0(v)).width; text(n, X + (o.dot ? 40 : 0), yy, 36, o.w || 400, o.w ? SHC.ink : SHC.soft, 'left', R - X - vw - 30 - (o.dot ? 40 : 0)); if (o.dot) box(X, yy - 24, 24, 24, 8, o.dot); text(peso0(v), R, yy, 36, 650, o.col || SHC.ink, 'right'); };
-  const list = (title, total, col, items, more, foot) => { const l = items.slice(0, 8), rest = items.slice(8), n = l.length + (rest.length ? 1 : 0), h = 112 + n * 60 + (foot ? 60 : 0) + (n || foot ? 14 : 0);
-    card(h, t => { text(title, X, t + 72, 40, 700); text(peso0(total), R, t + 72, 44, 750, col, 'right'); let r = t + 144; l.forEach(x => { row(x[0], x[1], r); r += 60; }); if (rest.length) { row(rest.length + ' more', rest.reduce((a, x) => a + x[1], 0), r); r += 60; } if (foot) text(foot, X, r, 32, 400, SHC.soft, 'left', R - X); }); };
+  const list = (title, total, col, items, foot) => { const l = items, n = l.length, h = 112 + n * 60 + (foot ? 60 : 0) + (n || foot ? 14 : 0);
+    card(h, t => { text(title, X, t + 72, 40, 700); if (total !== null) text(peso0(total), R, t + 72, 44, 750, col, 'right'); let r = t + 144; l.forEach(x => { row(x[0], x[1], r); r += 60; }); if (foot) text(foot, X, r, 32, 400, SHC.soft, 'left', R - X); }); };
   c.fillStyle = SHC.bg; c.fillRect(0, 0, W, c.canvas.height);
   if (img) { c.save(); box(P, y, 168, 168, 44, '#ffffff'); c.clip(); c.drawImage(img, P, y, 168, 168); c.restore(); }
   text(monthName(d.month), P + 200, y + 82, 66, 780, SHC.ink, 'left', W - 2 * P - 200);
@@ -2688,22 +2690,25 @@ function drawShare(c, d, off, img) { // draws top to bottom and returns the heig
     });
   }
   if (!off.spend) {
-    const p = d.pie, n = p.parts.length;
+    const p = d.pie, n = p.parts.length, k = d.cats.length;
     if (!p.total) card(150, t => { text('Spending', X, t + 72, 40, 700); text('Nothing spent yet.', X, t + 122, 34, 400, SHC.soft); });
-    else card(112 + 380 + n * 60 + 20, t => {
+    else card(112 + 380 + k * 60 + 20, t => {
       text('Where it went', X, t + 72, 40, 700); const cx = W / 2, cy = t + 280, rad = 138; let a = -Math.PI / 2; const gap = n > 1 ? 0.018 : 0;
       p.parts.forEach(x => { const len = x.v / p.total * Math.PI * 2; c.beginPath(); c.arc(cx, cy, rad, a + gap / 2, Math.max(a + gap / 2 + 0.005, a + len - gap / 2)); c.lineWidth = 54; c.lineCap = 'butt'; c.strokeStyle = SHC.s[x.s] || SHC.s[0]; c.stroke(); a += len; });
-      text('Spent', cx, cy - 18, 32, 400, SHC.soft, 'center'); text(peso0(p.total), cx, cy + 34, 46, 780, SHC.ink, 'center', 210);
-      let r = t + 524; p.parts.forEach(x => { row(x.c + ', ' + (x.v / p.total < 0.01 ? 'under 1' : Math.round(x.v / p.total * 100)) + '%', x.v, r, { dot: SHC.s[x.s] || SHC.s[0] }); r += 60; });
+      text('Spent', cx, cy - 18, 32, 400, SHC.soft, 'center'); let px = 46; for (font(px, 780); px > 20 && c.measureText(peso0(p.total)).width > 196; font(px, 780)) px--; text(peso0(p.total), cx, cy + 34, px, 780, SHC.ink, 'center');
+      let r = t + 524; d.cats.forEach(x => { row(x[0] + ', ' + (x[1] / p.total < 0.01 ? 'under 1' : Math.round(x[1] / p.total * 100)) + '%', x[1], r, { dot: SHC.s[x[2]] || SHC.s[0] }); r += 60; });
     });
   }
-  if (!off.bills) list('Bills still to pay', d.openT, d.openT ? SHC.bad : SHC.good, d.open, '', d.paidN ? `${d.paidN} already paid, ${peso0(d.paidT)}` : d.open.length ? '' : 'No bills this month.');
+  if (!off.bills) list('Bills still to pay', d.openT, d.openT ? SHC.bad : SHC.good, d.open, d.paidN ? `${d.paidN} already paid, ${peso0(d.paidT)}` : d.open.length ? '' : 'No bills this month.');
   if (!off.have && (d.hasBal || d.keep)) {
-    const l = []; if (d.keep) l.push(['Savings I keep aside', d.keep]); if (d.hold) l.push(["Money that isn't mine", d.hold]); if (d.cards) l.push(['Owed on credit cards', d.cards]);
-    if (d.hasBal) list('In my accounts now', d.have, SHC.ink, l); else list('Savings I keep aside', d.keep, SHC.good, []);
+    const of = [d.keep ? peso0(d.keep) + ' of this is savings' : '', d.hold ? peso0(d.hold) + " isn't mine" : ''].filter(Boolean).join(', ');
+    if (d.hasBal) list('In my accounts now', d.have, SHC.ink, d.acctL, of); else list('Savings I keep aside', d.keep, SHC.good, []);
+    if (d.cardL.length) list('Owed on credit cards', d.cards, SHC.bad, d.cardL);
   }
-  if (!off.owe) list('I owe', d.oweT, d.oweT ? SHC.bad : SHC.good, d.owe, '', d.owe.length ? '' : 'Nobody right now.');
-  if (!off.owed) list('Owed to me', d.owedT, SHC.good, d.owed, '', d.owed.length ? '' : 'Nobody right now.');
+  const lent = d.lent.filter(x => !(/borrowed|I paid back/.test(x[0]) ? off.owe : off.owed));
+  if (lent.length) list('Utang this month', null, '', lent, 'Not counted as income or spending.');
+  if (!off.owe) list('I owe', d.oweT, d.oweT ? SHC.bad : SHC.good, d.owe, d.owe.length ? '' : 'Nobody right now.');
+  if (!off.owed) list('Owed to me', d.owedT, SHC.good, d.owed, d.owed.length ? '' : 'Nobody right now.');
   text('Made with Ipon', W / 2, y + 26, 30, 400, SHC.soft, 'center');
   return y + 66;
 }
