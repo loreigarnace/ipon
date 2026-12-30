@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.40.1';
+const VERSION = '1.41.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -81,6 +81,7 @@ const GL = (() => {
     tools: T('rotate(40 12 12)', R('a', 10.3, 9, 3.4, 13.2, 1.7) + P('b', 'M6.2 3.2h8.6c2.6 0 4.6 1.3 5.6 3.6.3.7-.4 1.3-1.1 1-1.3-.6-2.6-.7-3.9-.1V9a1.4 1.4 0 0 1-1.4 1.4H6.2A2.2 2.2 0 0 1 4 8.2V5.4a2.2 2.2 0 0 1 2.2-2.2z')),
     lock: P('B', 'M7.9 11V8.1a4.1 4.1 0 0 1 8.2 0V11') + R('b', 4.2, 10, 15.6, 11, 3.8) + C('a', 12, 14.7, 1.9) + P('A', 'M12 15.5v1.7'),
     calendar: P('B', 'M8 3.4v3M16 3.4v3') + R('b', 3.3, 5, 17.4, 15.8, 4) + P('K', 'M6.8 10.2h10.4') + R('a', 12.7, 13, 4.4, 4.2, 1.4),
+    hug: P('A', 'M9.4 5V1.9M6.4 5.7 4.9 3.2M12.4 5.7l1.5-2.5') + C('b', 9.4, 12, 7.8) + P('K', 'M4.7 10.7a1.3 1.3 0 0 1 2.3 0M9.6 10.7a1.3 1.3 0 0 1 2.3 0M6.8 13.4a1.8 1.8 0 0 0 2.8 0', ' style="stroke-width:1.4"') + C('k', 17, 16.6, 5.7) + P('A', 'M17 12.6v-2.2M14.9 13l-.9-1.7M19.1 13l.9-1.7', ' style="stroke-width:1.5"') + C('a', 17, 16.8, 4.7) + C('k', 15.6, 15.6, .8) + C('k', 18.7, 15.6, .8) + P('K', 'M10.5 20.4c2.6.9 5.2.8 7.6-.4', ' style="stroke-width:4.6"') + P('B', 'M8.6 18.9c3.2 1.7 6.6 1.9 9.5.9', ' style="stroke-width:3"') + P('a', 'M19.6 8.3c-1.5-1-2.4-1.8-2.4-2.9a1.3 1.3 0 0 1 2.4-.7 1.3 1.3 0 0 1 2.4.7c0 1.1-.9 1.9-2.4 2.9z'),
     ipon: P('A', 'M12 7V2.8M8.9 7.6 7.2 4.3M15.1 7.6l1.7-3.3') + C('b', 12, 14, 7.5) + C('k', 9.3, 13.3, 1.2) + C('k', 14.7, 13.3, 1.2) + P('K', 'M10.4 16.5a2.2 2.2 0 0 0 3.2 0', ' style="stroke-width:1.5"'),
     sheet: R('b', 4.2, 3, 15.6, 18, 3.6) + P('K', 'M8 8.3h8M8 12h8') + R('a', 7.7, 14.7, 5, 2.8, 1.2),
     bell: P('A', 'M9.9 20.2a2.5 2.5 0 0 0 4.2 0') + P('b', 'M12 2.8a6.4 6.4 0 0 1 6.4 6.4v2.7c0 .5.1.9.4 1.3l1.3 2.1a1.5 1.5 0 0 1-1.3 2.3H5.2a1.5 1.5 0 0 1-1.3-2.3l1.3-2.1c.3-.4.4-.8.4-1.3V9.2A6.4 6.4 0 0 1 12 2.8z'),
@@ -506,7 +507,7 @@ function playClip(src) {
 let INFROM = 'today'; // where Back on Insights goes
 let route = 'today', OPEN = {}; // which folded rows are open
 // Colours mean one thing everywhere: green = money you have or paid, red = bills due, blue = everyday, purple = plans and gifts, amber = company money and dogs, pink = family.
-const LOOK = { accts: ['green', ico('wallet')], spent: ['blue', ico('chart')], fam: ['pink', ico('home')], savings: ['green', ico('lock')], dates: ['blue', ico('calendar')], bal: ['green', ico('wallet')], profile: ['purple', ico('ipon')], sheet: ['green', ico('sheet')], remind: ['amber', ico('bell')], partner: ['pink', ico('heart')], lists: ['blue', ico('tag')], addplan: ['purple', ico('plus')], holds: ['purple', ico('calc')] };
+const LOOK = { accts: ['green', ico('wallet')], spent: ['blue', ico('chart')], fam: ['pink', ico('home')], savings: ['green', ico('lock')], dates: ['blue', ico('calendar')], bal: ['green', ico('wallet')], profile: ['purple', ico('ipon')], sheet: ['green', ico('sheet')], remind: ['amber', ico('bell')], partner: ['pink', ico('hug')], lists: ['blue', ico('tag')], addplan: ['purple', ico('plus')], holds: ['purple', ico('calc')] };
 const CATHUE = { 'Food & coffee': 'amber', 'Groceries & stores': 'green', 'Rides & delivery': 'blue', Shopping: 'pink', Dogs: 'amber', 'Home & repairs': 'green', 'Gifts & occasions': 'purple', 'Fun & travel': 'purple', Subscriptions: 'red', 'Phone & internet': 'red', 'Gym & fitness': 'blue', Health: 'pink', 'Government & tax': 'red', 'Bills & utilities': 'red' };
 const secLook = n => /coming in/i.test(n) ? ['green', ico('income')] : /dog|pet/i.test(n) ? ['amber', ico('paw')] : /due|bill/i.test(n) ? ['red', ico('receipt')] : /everyday/i.test(n) ? ['blue', ico('food')] : ['purple', ico('gift')];
 const icon = l => l ? `<i class="ic c-${l[0]}${l[2] ? ' face" data-face="' + esc(l[2]) : ''}" aria-hidden="true">${l[1]}</i>${l[2] ? `<i class="pen" aria-hidden="true">${ico('pen')}</i>` : ''}` : '';
@@ -1267,7 +1268,7 @@ window.BCK = {};
 function viewPlan(m) {
   const p = m.plan;
   const fam = m.month.family || famBudget() ? `<div class="linkrow plain">${icon(LOOK.fam)}<span class="grow">Family this month</span><b class="num">${peso0(m.month.family)}${famBudget() ? ` <span class="muted">of ${peso0(famBudget())}</span>` : ''}</b></div>` : '';
-  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', ico('bulb')])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button>${spentFold(m)}${fam}</div>`;
+  const top = `<h1>Money</h1>${moneyHeroNL(m)}${accountsNL(m)}${gapsCard(m)}${owesCard(m)}<div class="card list"><button class="linkrow" data-go-in="insights">${icon(['purple', ico('bulb')])}<span class="grow">Insights<small>Your week and your month, in charts</small></span></button><button class="linkrow" data-act="shareMonth">${icon(['pink', ico('hug')])}<span class="grow">Share my month<small>A picture to send to your partner</small></span></button>${spentFold(m)}${fam}</div>`;
   if (!p) return top;
   const isUsd = i => /\bus ?dollars?\b|\busd\b|\$/i.test(i.item + ' ' + (i.shown || ''));
   const usdTxt = n => '$' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -1511,19 +1512,23 @@ function payForm(m) {
     <div style="height:8px"></div><button class="btn ghost" data-act="payCancel">Cancel</button>
     ${f.isNew ? '' : `<div style="height:8px"></div><button class="btn ghost danger" data-act="payDel">Remove this bill</button>`}</div>`;
 }
+const payBox = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? ico('check') : ''}</button>`;
+const payRow = (done, bx, name, when, red, amt, ed) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}${ed ? '<div class="elink">Edit</div>' : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
+function payRows(m, mo) { // every bill of the month, for the Bills screen and the shared picture
+  const due = !m.local && mo === m.today.slice(0, 7) && m.bills && m.bills.dueSoon || [];
+  // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
+  const l = billsFor(m, mo).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
+  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x), n = dn ? { amount: x.amount } : netDue(m, x);
+    return { item: x.item, amt: n.amount, off: n.off ? n.person : '', done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: n.amount, html: payRow(dn, payBox(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<button class="grow paybtn" data-dueedit="${esc(x.item)}"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : n.off ? `${peso(x.amount)}, minus the ${peso(n.off)} ${n.person} owes you` : x.due || '', false, n.amount, true) }; })
+    .concat(l.map(p => ({ item: p.item, amt: p.amount, loan: isLoanBill(p), done: p.done, g: p.state ? 'now' : p.month && !p.from2 && !isLoanBill(p) ? 'buy' : 'later', day: p.from2 ? mo + '-' + String(p.from2).padStart(2, '0') : '9', left: Math.max(0, p.amount - (p.spent || 0)), html: payRow(p.done, payBox(p.done, `data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}"`, p.seen), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
+      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [p.month && !p.from2 ? '' : payWhen(p, mo), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' && p.from2 ? 'not logged yet' : '', p.usual ? 'usually ' + peso(p.usual) : '', /company/i.test(p.from) ? 'company pays' : ''].filter(Boolean).join(', '), !p.done && p.state === 'late' && p.from2, p.amount, true) })));
+  return rows;
+}
 function viewPay(m) {
   const cur = m.today.slice(0, 7); if (!BM || BM < cur) BM = cur;
   if (PF) return payForm(m);
   if (!m.payables) return `<div class="card muted">Your bills show here once the sheet has synced.</div>`;
-  const due = !m.local && BM === cur && m.bills && m.bills.dueSoon || [];
-  // one-time dues join the same list; a monthly bill ticked because the due covers it is not shown twice
-  const l = billsFor(m, BM).filter(p => !(p.done && due.some(x => itemWord(x.item) === itemWord(p.item) && Math.abs(x.amount - p.amount) < 1)));
-  const box = (done, attr, off) => `<button class="check ${done ? 'on' : ''}" ${attr} ${off ? 'disabled' : ''} aria-label="Paid">${done ? ico('check') : ''}</button>`;
-  const rowOf = (done, bx, name, when, red, amt, ed) => `<div class="item ${done ? 'done' : ''}">${bx}${name}${when ? `<div class="s" ${red ? 'style="color:var(--bad)"' : ''}>${esc(when)}</div>` : ''}${ed ? '<div class="elink">Edit</div>' : ''}</${name.startsWith('<button') ? 'button' : 'div'}><div class="num" style="font-weight:650">${peso(amt)}</div></div>`;
-  const rows = due.map(x => { const pr = planRow(m, x.item), dn = dueDone(m, x), d = dueDay(m, x), n = dn ? { amount: x.amount } : netDue(m, x);
-    return { done: dn, g: d && d <= addDays(m.today, 3) ? 'now' : 'later', day: d || '9', left: n.amount, html: rowOf(dn, box(dn, pr ? `data-tick="${pr.row}" data-item="${esc(pr.item)}"` : `data-due="${esc(x.item)}"`, dn && (x.seen || !pr)), `<button class="grow paybtn" data-dueedit="${esc(x.item)}"><div class="t wrap">${esc(x.item)}</div>`, x.seen ? 'Paid ' + shortDay(x.seen) : n.off ? `${peso(x.amount)}, minus the ${peso(n.off)} ${n.person} owes you` : x.due || '', false, n.amount, true) }; })
-    .concat(l.map(p => ({ done: p.done, g: p.state ? 'now' : p.month && !p.from2 && !isLoanBill(p) ? 'buy' : 'later', day: p.from2 ? BM + '-' + String(p.from2).padStart(2, '0') : '9', left: Math.max(0, p.amount - (p.spent || 0)), html: rowOf(p.done, box(p.done, `data-pay="${esc(p.id)}" data-on="${p.done ? 1 : ''}"`, p.seen), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`,
-      p.seen ? 'Paid ' + shortDay(p.seen) : p.done ? '' : [p.month && !p.from2 ? '' : payWhen(p, BM), p.spent > 0 ? peso(p.spent) + ' spent so far' : p.state === 'late' && p.from2 ? 'not logged yet' : '', p.usual ? 'usually ' + peso(p.usual) : '', /company/i.test(p.from) ? 'company pays' : ''].filter(Boolean).join(', '), !p.done && p.state === 'late' && p.from2, p.amount, true) })));
+  const rows = payRows(m, BM);
   const far = (m.payables || []).filter(p => loanOpen(p) && p.month > BM); // a debt due in a later month must not disappear from view
   rows.sort((a, b) => a.day.localeCompare(b.day));
   const open = rows.filter(r => !r.done), paid = rows.filter(r => r.done), sum = a => a.reduce((t, r) => t + r.left, 0);
@@ -1534,7 +1539,7 @@ function viewPay(m) {
   ${group('now', 'Pay now', 'red')}${group('later', BM === cur ? 'Later' : 'Monthly bills', 'blue')}${group('buy', 'To buy', 'purple')}
   ${open.length || far.length ? '' : `<div class="card muted">${rows.length ? 'All paid for this month.' : 'No bills yet.'}</div>`}
   ${paid.length ? `<div class="card list tint c-green">${fold('paid', 'Already paid', String(paid.length), paid.map(r => r.html).join(''), '', ['green', ico('check')])}</div>` : ''}
-  ${far.length ? `<section class="card list tint c-blue"><div class="ghead"><h2>Borrowed, due later</h2><b class="num">${peso0(far.reduce((t, p) => t + p.amount, 0))}</b></div>${far.map(p => rowOf(false, box(false, `data-loan="${esc(p.id)}"`), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`, shortDay(loanDate(p) || p.month + '-01'), false, p.amount, true)).join('')}</section>` : ''}
+  ${far.length ? `<section class="card list tint c-blue"><div class="ghead"><h2>Borrowed, due later</h2><b class="num">${peso0(far.reduce((t, p) => t + p.amount, 0))}</b></div>${far.map(p => payRow(false, payBox(false, `data-loan="${esc(p.id)}"`), `<button class="grow paybtn" data-payedit="${esc(p.id)}"><div class="t">${esc(p.item)}</div>`, shortDay(loanDate(p) || p.month + '-01'), false, p.amount, true)).join('')}</section>` : ''}
   <button class="btn ghost" data-act="payNew">Add a bill</button>
   <button class="btn ghost" style="margin-top:8px" data-act="borrow">I borrowed money</button>
   <p class="note">Tap the box when you pay one. Tap Edit to change the amount.</p>`;
@@ -1994,9 +1999,9 @@ function viewSettings(m) {
       <label class="btn ghost" style="display:block;text-align:center">Restore a backup<input type="file" id="restore" accept="application/json,.json" hidden></label><div style="height:8px"></div>
       <button class="btn ghost" data-act="toSheet">Switch to my Google Sheet</button><p class="note">In your sheet: Money app → Connect my phone, then scan. What you logged here stays on this phone.</p>`, !sheet ? (backupDays() < 0 ? 'No backup yet' : backupDays() === 0 ? 'Backed up today' : 'Last backup ' + backupDays() + ' days ago') : sheet ? (m.updated ? 'Updated ' + esc(ago(m.updated)) : 'Not synced yet') : '')}
   ${fold('remind', 'Reminders', LS.get('pushOn', false) ? 'On' : 'Off', remindCard())}
-  ${fold('partner', 'Partner', m.partner ? esc(m.partner.name) : '', `${sheet ? `<p class="note" style="margin-top:0">To share yours: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</p>`
+  ${fold('partner', 'Partner', m.partner ? esc(m.partner.name) : '', `<button class="btn" data-act="shareMonth">${ico('hug')} Share my month</button><p class="note">Makes a picture of this month that you can send in any chat.</p>${sheet ? `<p class="note">To swap daily totals inside Ipon instead: in your sheet, Money app → Share a glimpse with my partner. To stop: Money app → Stop sharing.</p>`
             : S.partnerConn ? `<button class="btn ghost" data-act="unpair">Stop sharing</button>`
-            : `<p class="note" style="margin-top:0">Your partner shows you a code from their sheet. Scan it to swap totals and Ipon only, never your entries.</p><button class="btn ghost" data-act="pair">Scan partner's code</button>`}`)}
+            : `<p class="note">To swap daily totals inside Ipon instead, your partner shows you a code from their sheet. Scan it to swap totals and Ipon only, never your entries.</p><button class="btn ghost" data-act="pair">Scan partner's code</button>`}`)}
   ${!sheet ? fold('lists', 'Choices on the + screen', '', `${listEditor('accounts', 'Where your money is', 'Your wallets and banks.', 'Like BDO')}
   ${listEditor('categories', 'What you spend on', 'Groups for your spending.', 'Like School')}
   ${listEditor('people', 'People you lend to or spend on', 'For money you lent, got back or spent on family.', 'Like Tita Baby')}`) : ''}
@@ -2356,6 +2361,7 @@ function bind(m) {
       const item = PF.item; PF = null; enqueue('due', { action: 'due_amount', item, amount }); toast('Saved'); return render(true);
     }
     if (act === 'borrow') return borrow(m);
+    if (act === 'shareMonth') return shareMonth();
     if (act === 'payNew') { PF = { isNew: true, id: uid(), item: '', amount: '', day: '', month: '', from: '' }; return render(); }
     if (act === 'payCancel') { PF = null; return render(); }
     if (act === 'payDel') { if (!confirm('Remove ' + PF.item + ' from your bills?')) return; const id = PF.id; PF = null; return payDo(m, { action: 'pay_del', id }); }
@@ -2633,6 +2639,123 @@ function playIntro(again) {
   const sw = navigator.serviceWorker && navigator.serviceWorker.controller; // iPhone can't play a video straight from the offline copy, so hand it the whole file
   if (!sw) { v.src = 'ipon/intro.mp4?3'; start(); } else fetch('ipon/intro.mp4?3').then(r => { if (!r.ok) throw 0; return r.blob(); }).then(b => { if (INTRO !== d) return; url = URL.createObjectURL(b); v.src = url; start(); }).catch(() => { if (INTRO === d) { if (again) toast('The video needs internet the first time'); end(true); } });
 }
+// ---- Share my month: a picture of this month, drawn on the phone. It leaves the phone only when the person shares it ----
+const SHAREPARTS = [['flow', 'In and out'], ['spend', 'Spending'], ['bills', 'Bills'], ['have', 'Savings and balance'], ['owe', 'What I owe'], ['owed', 'Owed to me']];
+const OWEDTO = /^owed to (.+)$/i;
+function shareData(m, rows) { // the same totals as Insights, Bills and Money
+  const co = m.budget && m.budget.co || [], mine = r => co.indexOf(r.account) < 0, sum = (a, k) => r2(a.reduce((t, r) => t + (+r[k] || 0), 0)), kept = l => l.filter(x => x[1] > 0.004);
+  const spend = spendRows(rows), pie = pieParts(spend), accts = (m.lists.accounts || []).concat((m.balances || []).map(x => x.account));
+  const own = rows.filter(mine), inn = own.filter(r => +r.in > 0);
+  const sent = own.filter(r => r.type === 'Transfer' && +r.out > 0 && r.who && !isCredit(r.who) && accts.indexOf(r.who) < 0 && spend.indexOf(r) < 0);
+  const ins = kept([['Income', sum(inn.filter(r => r.type === 'Income'), 'in')], ['People paid me back', sum(inn.filter(r => r.type === 'Payback'), 'in')], ['I borrowed', sum(inn.filter(isLoan), 'in')], ['Refunds and other', sum(inn.filter(r => ['Income', 'Payback', 'Transfer'].indexOf(r.type) < 0), 'in')]]);
+  const outs = kept([['Spending', r2(pie.total)], ['Paid for other people', sum(own.filter(r => r.type === 'Fronted'), 'out')], ['Paid back what I borrowed', sum(own.filter(isLoan), 'out')], ['Sent to other people', sum(sent, 'out')]]);
+  const tot = l => r2(l.reduce((t, x) => t + x[1], 0));
+  const pr = m.payables ? payRows(m, m.today.slice(0, 7)) : [], local = m.local ? (m.bills && m.bills.dueSoon || []).map(x => ({ item: x.item, amt: +x.amount || 0, left: +x.amount || 0, done: false })) : [];
+  const all = pr.concat(local), debt = r => r.loan || OWEDTO.test(r.item), bill = all.filter(r => !debt(r)), open = bill.filter(r => !r.done && r.left > 0.004), paid = bill.filter(r => r.done);
+  const by = {}, add = (n, v) => { if (v > 0.004) by[n] = r2((by[n] || 0) + v); };
+  (m.payables || []).filter(loanOpen).forEach(p => add(p.item.slice(LOANBILL.length), p.amount));
+  all.filter(r => !r.loan && !r.done && OWEDTO.test(r.item)).forEach(r => add(r.item.match(OWEDTO)[1].trim(), r.left));
+  const netted = all.filter(r => r.off).map(r => r.off); // already taken off what I owe them
+  const owed = kept((m.fronted && m.fronted.owesYou || []).filter(x => netted.indexOf(x.person) < 0).map(x => [x.person, r2(x.owes)])).sort((a, b) => b[1] - a[1]);
+  const owe = Object.keys(by).map(k => [k, by[k]]).sort((a, b) => b[1] - a[1]);
+  const bal = m.balances || [], b = live(m.budget, m.today) ? m.budget : m.budget || {}, cards = r2(bal.filter(x => isCredit(x.account)).reduce((t, x) => t + Math.max(0, -x.balance), 0));
+  const have = r2(bal.filter(x => !isCredit(x.account) && co.indexOf(x.account) < 0).reduce((t, x) => t + x.balance, 0));
+  return { month: m.today.slice(0, 7), today: m.today, name: S.name || '', ins, outs, inT: tot(ins), outT: tot(outs), pie, open: open.sort((x, y) => y.left - x.left).map(r => [r.item, r2(r.left)]), openT: r2(open.reduce((t, r) => t + r.left, 0)), paidN: paid.length, paidT: r2(paid.reduce((t, r) => t + r.amt, 0)),
+    keep: +b.keep || 0, hold: +b.hold || 0, have, hasBal: bal.length > 0, cards, owe, oweT: tot(owe), owed, owedT: tot(owed) };
+}
+const SHC = { bg: '#fbf7f2', card: '#ffffff', ink: '#2a241d', soft: '#7a6f63', line: '#ece4da', good: '#0c8246', bad: '#cf3527', s: ['#a59a8d', '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'] }; // always the light look, so it reads the same in any chat
+function drawShare(c, d, off, img) { // draws top to bottom and returns the height it used
+  const W = 1080, P = 48, IN = 44, X = P + IN, R = W - P - IN; let y = 56;
+  const font = (px, w) => { c.font = `${w || 400} ${px}px -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", Arial, sans-serif`; };
+  const fit = (t, w) => { t = String(t); if (c.measureText(t).width <= w) return t; while (t.length > 1 && c.measureText(t + '…').width > w) t = t.slice(0, -1); return t.trimEnd() + '…'; };
+  const text = (t, x, yy, px, w, col, al, max) => { font(px, w); c.fillStyle = col || SHC.ink; c.textAlign = al || 'left'; c.textBaseline = 'alphabetic'; c.fillText(max ? fit(t, max) : t, x, yy); };
+  const box = (x, yy, w, h, r, col) => { c.fillStyle = col; c.beginPath(); c.moveTo(x + r, yy); c.arcTo(x + w, yy, x + w, yy + h, r); c.arcTo(x + w, yy + h, x, yy + h, r); c.arcTo(x, yy + h, x, yy, r); c.arcTo(x, yy, x + w, yy, r); c.closePath(); c.fill(); };
+  const card = (h, body) => { box(P, y, W - 2 * P, h, 40, SHC.card); const top = y; body(top); y = top + h + 28; };
+  const row = (n, v, yy, o) => { o = o || {}; font(36, 650); const vw = c.measureText(peso0(v)).width; text(n, X + (o.dot ? 40 : 0), yy, 36, o.w || 400, o.w ? SHC.ink : SHC.soft, 'left', R - X - vw - 30 - (o.dot ? 40 : 0)); if (o.dot) box(X, yy - 24, 24, 24, 8, o.dot); text(peso0(v), R, yy, 36, 650, o.col || SHC.ink, 'right'); };
+  const list = (title, total, col, items, more, foot) => { const l = items.slice(0, 8), rest = items.slice(8), n = l.length + (rest.length ? 1 : 0), h = 112 + n * 60 + (foot ? 60 : 0) + (n || foot ? 14 : 0);
+    card(h, t => { text(title, X, t + 72, 40, 700); text(peso0(total), R, t + 72, 44, 750, col, 'right'); let r = t + 144; l.forEach(x => { row(x[0], x[1], r); r += 60; }); if (rest.length) { row(rest.length + ' more', rest.reduce((a, x) => a + x[1], 0), r); r += 60; } if (foot) text(foot, X, r, 32, 400, SHC.soft, 'left', R - X); }); };
+  c.fillStyle = SHC.bg; c.fillRect(0, 0, W, c.canvas.height);
+  if (img) { c.save(); box(P, y, 168, 168, 44, '#ffffff'); c.clip(); c.drawImage(img, P, y, 168, 168); c.restore(); }
+  text(monthName(d.month), P + 200, y + 82, 66, 780, SHC.ink, 'left', W - 2 * P - 200);
+  text((d.name ? d.name + "'s money" : 'My money') + ', as of ' + shortDay(d.today), P + 200, y + 134, 36, 400, SHC.soft, 'left', W - 2 * P - 200); y += 208;
+  if (!off.flow) {
+    const n = d.ins.length + d.outs.length;
+    card(290 + n * 60 + (d.ins.length ? 16 : 0) + (d.outs.length ? 16 : 0) + 66, t => {
+      const mid = W / 2 + 20; text('Money in', X, t + 68, 36, 400, SHC.soft); text(peso0(d.inT), X, t + 136, 62, 780, SHC.good, 'left', mid - X - 30); text('Money out', mid, t + 68, 36, 400, SHC.soft); text(peso0(d.outT), mid, t + 136, 62, 780, SHC.ink, 'left', R - mid);
+      const mx = Math.max(1, d.inT, d.outT), w = v => Math.max(12, (R - X) * v / mx); box(X, t + 168, R - X, 18, 9, SHC.line); if (d.inT) box(X, t + 168, w(d.inT), 18, 9, '#14a358'); box(X, t + 198, R - X, 18, 9, SHC.line); if (d.outT) box(X, t + 198, w(d.outT), 18, 9, '#f08a2c');
+      let r = t + 276; if (d.ins.length) { d.ins.forEach(x => { row(x[0], x[1], r, { dot: '#14a358' }); r += 60; }); r += 16; } if (d.outs.length) { d.outs.forEach(x => { row(x[0], x[1], r, { dot: '#f08a2c' }); r += 60; }); r += 16; }
+      c.fillStyle = SHC.line; c.fillRect(X, r - 44, R - X, 2); const net = Math.round(d.inT) - Math.round(d.outT); row(!net ? 'Difference' : net > 0 ? 'More in than out' : 'More out than in', Math.abs(net), r + 14, { w: 700, col: net >= 0 ? SHC.good : SHC.bad });
+    });
+  }
+  if (!off.spend) {
+    const p = d.pie, n = p.parts.length;
+    if (!p.total) card(150, t => { text('Spending', X, t + 72, 40, 700); text('Nothing spent yet.', X, t + 122, 34, 400, SHC.soft); });
+    else card(112 + 380 + n * 60 + 20, t => {
+      text('Where it went', X, t + 72, 40, 700); const cx = W / 2, cy = t + 280, rad = 138; let a = -Math.PI / 2; const gap = n > 1 ? 0.018 : 0;
+      p.parts.forEach(x => { const len = x.v / p.total * Math.PI * 2; c.beginPath(); c.arc(cx, cy, rad, a + gap / 2, Math.max(a + gap / 2 + 0.005, a + len - gap / 2)); c.lineWidth = 54; c.lineCap = 'butt'; c.strokeStyle = SHC.s[x.s] || SHC.s[0]; c.stroke(); a += len; });
+      text('Spent', cx, cy - 18, 32, 400, SHC.soft, 'center'); text(peso0(p.total), cx, cy + 34, 46, 780, SHC.ink, 'center', 210);
+      let r = t + 524; p.parts.forEach(x => { row(x.c + ', ' + (x.v / p.total < 0.01 ? 'under 1' : Math.round(x.v / p.total * 100)) + '%', x.v, r, { dot: SHC.s[x.s] || SHC.s[0] }); r += 60; });
+    });
+  }
+  if (!off.bills) list('Bills still to pay', d.openT, d.openT ? SHC.bad : SHC.good, d.open, '', d.paidN ? `${d.paidN} already paid, ${peso0(d.paidT)}` : d.open.length ? '' : 'No bills this month.');
+  if (!off.have && (d.hasBal || d.keep)) {
+    const l = []; if (d.keep) l.push(['Savings I keep aside', d.keep]); if (d.hold) l.push(["Money that isn't mine", d.hold]); if (d.cards) l.push(['Owed on credit cards', d.cards]);
+    if (d.hasBal) list('In my accounts now', d.have, SHC.ink, l); else list('Savings I keep aside', d.keep, SHC.good, []);
+  }
+  if (!off.owe) list('I owe', d.oweT, d.oweT ? SHC.bad : SHC.good, d.owe, '', d.owe.length ? '' : 'Nobody right now.');
+  if (!off.owed) list('Owed to me', d.owedT, SHC.good, d.owed, '', d.owed.length ? '' : 'Nobody right now.');
+  text('Made with Ipon', W / 2, y + 26, 30, 400, SHC.soft, 'center');
+  return y + 66;
+}
+const loadImg = src => new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
+async function sharePic(d, off) {
+  const img = await loadImg('ipon/01-hero.jpg'), cv = document.createElement('canvas'); cv.width = 1080; cv.height = 10;
+  const h = Math.ceil(drawShare(cv.getContext('2d'), d, off, null)); cv.height = h; drawShare(cv.getContext('2d'), d, off, img);
+  return new Promise((ok, no) => cv.toBlob(b => b ? ok(b) : no(new Error('no picture')), 'image/png'));
+}
+async function shareMonth() {
+  const old = document.getElementById('paySheet'); if (old) old.remove();
+  const d = document.createElement('dialog'); d.id = 'paySheet'; d.className = 'shsheet'; d.setAttribute('aria-labelledby', 'psTitle');
+  let url = '', blob = null, data = null, turn = 0, name = '';
+  const close = () => { turn = -1; if (url) URL.revokeObjectURL(url); if (d.open) d.close(); d.remove(); };
+  const isOff = () => S.shareOff || {};
+  const none = () => SHAREPARTS.every(p => isOff()[p[0]]);
+  d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">Share my month</h2><button class="chip small" data-sh="x">Cancel</button></div>
+    <p class="note" style="margin:4px 2px 10px">Only the person you send it to sees it. Tap anything you want to leave out.</p>
+    <div class="cos shparts">${SHAREPARTS.map(p => `<button class="chip small ${isOff()[p[0]] ? '' : 'on'}" data-part="${p[0]}" aria-pressed="${!isOff()[p[0]]}">${p[1]}</button>`).join('')}</div>
+    <div class="shpic" aria-live="polite"><p class="muted">Making your picture…</p></div>
+    <div class="shgo"><button class="btn" data-sh="go" disabled>Share</button></div>`;
+  document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
+  const say = t => { $('.shpic', d).innerHTML = `<p class="muted">${esc(t)}</p>`; };
+  const paint = async () => {
+    const me = ++turn, go = $('[data-sh="go"]', d); go.disabled = true; blob = null;
+    if (none()) return say('Everything is left out. Tap at least one to put it back.');
+    try {
+      const b = await sharePic(data, isOff()); if (me !== turn) return;
+      blob = b; if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(b);
+      $('.shpic', d).innerHTML = `${data.old ? '<p class="muted">No signal, so newer entries in your sheet may be missing.</p>' : ''}<img src="${url}" alt="${esc(monthName(data.month) + ' summary' + (isOff().flow ? '' : `: ${peso0(data.inT)} in, ${peso0(data.outT)} out`))}">`; go.disabled = false;
+    } catch (e) { if (me === turn) say('The picture could not be made. Close this and try again.'); }
+  };
+  d.oncancel = e => { e.preventDefault(); close(); };
+  d.onclick = async e => {
+    if (e.target === d) return close();
+    const p = e.target.closest('[data-part]'), b = e.target.closest('[data-sh]');
+    if (p) { const k = p.dataset.part, o = { ...isOff() }; if (o[k]) delete o[k]; else o[k] = 1; S.shareOff = o; saveSettings(); p.classList.toggle('on', !o[k]); p.setAttribute('aria-pressed', !o[k]); if (data) paint(); return; }
+    if (!b) return; if (b.dataset.sh === 'x') return close(); if (!blob) return;
+    const file = new File([blob], name, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); close(); return toast('Shared'); } catch (x) { if (x.name === 'AbortError') return; } }
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click(); toast('Picture saved'); // no share menu here, like on a computer
+  };
+  try {
+    const mo = todayYmd().slice(0, 7), h0 = () => LS.get('hist', {})[mo]; name = 'ipon-' + mo + '.png';
+    for (let i = 0; HLOAD[mo] && i < 80; i++) await new Promise(r => setTimeout(r, 150)); // one is already loading
+    if (S.mode !== 'sheet' || stale(h0())) await loadHistory(mo);
+    if (turn < 0) return;
+    if (!h0()) return say('Your entries could not be loaded. Check your signal and try again.');
+    const m = await model(), rows = monthRows(mo); if (turn < 0) return;
+    data = shareData(m, rows); data.old = S.mode === 'sheet' && stale(h0()); paint();
+  } catch (e) { if (turn >= 0) say('The picture could not be made. Close this and try again.'); }
+}
 let TOUR = null, TOURASKED = false;
 function tourAsk() { if (S.tour) return newsAsk(); // once for everybody, after setup or the next time they open Ipon. "Later" asks once more on another day, then stops
   if (TOURASKED || TOUR || S.tour || (S.tourLater || {}).on === todayYmd() || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
@@ -2643,12 +2766,15 @@ const borrowSteps = () => [
   { at: 'log', see: '.forseg', t: 'Is it yours to keep?', p: '<b>My income</b> is yours. <b>Paid me back</b> is for people who owe you. <b>I borrowed it</b> is money you have to pay back. Ipon asks who and when, puts it in Bills, and never counts it as income.' }
 ];
 function newsAsk() { // one time, only for people who already know Ipon. New people see it in the guide
-  if (S.newBorrow || TOUR || INTRO || !S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+  if ((S.newBorrow && S.newShare) || TOUR || INTRO || !S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
-  d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">New: I borrowed money</h2></div>
+  const pic = !!S.newBorrow; // one thing at a time, the older news first
+  d.innerHTML = pic ? `<div class="row"><h2 id="psTitle" tabindex="-1">New: Share my month</h2>${icon(['pink', ico('hug')])}</div>
+    <p class="note" style="margin:4px 2px 12px">Ipon can now turn this month into one picture for your partner: money in and out, spending, bills, savings and utang. You see it first and choose what to leave out. Find it any time in <b>Money</b>.</p>
+    <button class="btn" data-ps="show">See my picture</button><button class="btn ghost" style="margin-top:10px" data-ps="ok">Got it</button>` : `<div class="row"><h2 id="psTitle" tabindex="-1">New: I borrowed money</h2></div>
     <p class="note" style="margin:4px 2px 12px">When someone lends you money, Ipon can now add it to your account and remember that you owe it. It is not counted as income, and paying it back is not counted as spending.</p>
     <button class="btn" data-ps="show">Show me where it is</button><button class="btn ghost" style="margin-top:10px" data-ps="ok">Got it</button>`;
-  const seen = show => { S.newBorrow = 1; saveSettings(); if (d.open) d.close(); d.remove(); if (show) startTour(false, true); };
+  const seen = show => { if (pic) S.newShare = 1; else S.newBorrow = 1; saveSettings(); if (d.open) d.close(); d.remove(); if (show) pic ? shareMonth() : startTour(false, true); };
   d.onclick = e => { const b = e.target.closest('[data-ps]'); if (b || e.target === d) seen(b && b.dataset.ps === 'show'); };
   d.oncancel = e => { e.preventDefault(); seen(); };
   document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
@@ -2667,6 +2793,7 @@ function tourSteps(m) {
     { at: 'log', see: '.logtop, .unsure', t: 'Other ways to log', p: '<b>Move</b> is between your own accounts. <b>Scan</b> reads a screenshot or receipt. For shared bills or refunds, tap <b>Not sure how to log this?</b>' },
     { see: tab('plan'), tap: tab('plan'), t: 'See your money', p: 'Tap Money.' },
     { at: 'plan', see: '.accts, [data-to="bal"]', t: 'Your accounts', p: 'These should match your bank apps. If one is different, something was not logged yet.' },
+    { at: 'plan', see: '[data-act="shareMonth"]', t: 'Share your month', p: 'This makes one picture of your month to send to your partner. You see it first, and you choose what to leave out.' },
     { see: tab('owed'), tap: tab('owed'), t: 'See your bills', p: 'Tap Bills.' },
     { at: 'owed', see: '[data-bt="owed"]', tap: '[data-bt="owed"]', t: 'To pay, and owed to you', p: '<b>To pay</b> lists your bills and what you borrowed. Tick one when you have paid it. Now tap <b>Owed to me</b> to see who owes you.' },
     { see: tab('settings'), tap: tab('settings'), t: 'Set it up your way', p: 'Tap Me.' },
@@ -2694,7 +2821,7 @@ const tourEls = s => s && s.see ? [...document.querySelectorAll(s.see)].filter(e
 async function tourStep(i) {
   const T = TOUR; if (!T) return;
   if (i >= T.steps.length) {
-    T.i = i; T.on = null; S.tour = 1; S.newBorrow = 1; saveSettings(); go('today');
+    T.i = i; T.on = null; S.tour = 1; S.newBorrow = 1; if (!T.news) S.newShare = 1; saveSettings(); go('today');
     if (T.news) return tourBox({ t: 'That\'s it!', p: 'You can also start from <b>Bills</b>, with <b>I borrowed money</b>. When you pay it back, tick it there.' }, '<button class="btn" data-tour="quit">Done</button>');
     return tourBox({ t: 'You\'re ready!', p: 'Log things when they happen and I will do the math. To see this again, go to <b>Me</b> and tap <b>How to use Ipon</b>.' }, '<button class="btn" data-tour="quit">Done</button>');
   }
@@ -2745,7 +2872,7 @@ function laterTour() { const n = ((S.tourLater || {}).n || 0) + 1; S.tourLater =
 function endTour(done, skipped) {
   const T = TOUR; if (!T) return; TOUR = null; T.el.remove(); F = null; BT = 'pay';
   document.removeEventListener('click', tourClick, true); document.removeEventListener('keydown', tourKey, true);
-  if (done && !S.tour) { S.tour = 1; S.newBorrow = 1; saveSettings(); }
+  if (done && !S.tour) { S.tour = 1; S.newBorrow = 1; S.newShare = 1; saveSettings(); }
   if (T.i >= 0 && route !== 'today') go('today'); if (skipped) toast('It\'s in Me when you need it');
 }
 
