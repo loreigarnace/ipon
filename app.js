@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.39.2';
+const VERSION = '1.39.3';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -2131,6 +2131,7 @@ function renderWelcome() {
 }
 
 // ---------------- actions ----------------
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches && e.target.matches('textarea[enterkeyhint="done"]')) { e.preventDefault(); e.target.blur(); } }); // the keyboard's tick means done: close it, no blank line
 window.addEventListener('scroll', () => { const a = document.getElementById('amt'); if (a) a.classList.toggle('stuck', a.getBoundingClientRect().top <= (parseFloat(getComputedStyle(a).top) || 0) + .5); }, { passive: true }); // glass only once things slide under it
 function bind(m) {
   const sc = $('#screen');
