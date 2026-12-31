@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.43.0';
+const VERSION = '1.43.1';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -335,7 +335,7 @@ async function baseModel() {
 function addNames(l, ppl) { const people = l.people.slice(); ppl.forEach(p => { if (p.name && people.indexOf(p.name) < 0) people.push(p.name); }); return { ...l, people }; }
 function withPeople(f, ppl, logs) {
   const list = (f.owesYou || []).map(x => ({ ...x, items: x.items && x.items.slice() })), of = n => list.find(x => x.person === n);
-  ppl.forEach(p => { if (p.action === 'set_opening') { const y = of(p.person); if (y) { y.owes = r2(y.owes + p.amount - (y.opening || 0)); y.opening = p.amount; } return; } const x = of(p.name); if (x) { x.owes = r2(x.owes + p.amount); x.opening = r2((x.opening || 0) + p.amount); } else list.push({ person: p.name, owes: p.amount, opening: p.amount, note: p.note, since: '', items: [] }); });
+  ppl.forEach(p => { if (p.action === 'set_opening') { const y = of(p.person); if (y) { const v = p.take ? Math.max(0, r2((y.opening || 0) - p.take)) : p.amount; y.owes = r2(y.owes + v - (y.opening || 0)); y.opening = v; } return; } const x = of(p.name); if (x) { x.owes = r2(x.owes + p.amount); x.opening = r2((x.opening || 0) + p.amount); } else list.push({ person: p.name, owes: p.amount, opening: p.amount, note: p.note, since: '', items: [] }); });
   logs.forEach(l => { const x = of(l.who), a = l.type === 'Fronted' ? l.out : l.type === 'Payback' ? -l.in : 0; if (!x || !a) return; x.owes = r2(x.owes + a); if (x.items) x.items.unshift({ date: l.date, what: l.what, note: l.note, amount: a, account: l.account, category: l.category, cid: l.cid, pending: true }); });
   return { ...f, owesYou: list };
 }
@@ -360,6 +360,13 @@ async function sync() {
       for (;;) {
         const item = LS.get('queue', []).find(x => !held[x.id]); if (!item) break;
         LS.set('queue', LS.get('queue', []).map(x => x.id === item.id ? { ...x, tried: 1 } : x)); // it may reach the sheet even if the answer never comes back
+        if (item.body.take) { // taking off an older debt: read the sheet's own figure first, and keep the answer so a second try can't take it twice
+          const s0 = await call(S.conn, { action: 'summary' }); if (!s0.ok) throw new Error(s0.error || 'no answer from your sheet');
+          const y = (s0.fronted && s0.fronted.owesYou || []).find(x => x.person === item.body.person);
+          if (!y || typeof y.opening !== 'number') { LS.set('queue', LS.get('queue', []).filter(x => x.id !== item.id)); continue; }
+          item.body = { action: 'set_opening', person: y.person, amount: Math.max(0, r2(y.opening - item.body.take)) };
+          LS.set('queue', LS.get('queue', []).map(x => x.id === item.id ? { ...x, body: item.body } : x));
+        }
         let r; try { r = await call(S.conn, item.body); } catch (e) { if (item.kind === 'budget') toast('Budget not saved yet: ' + (e.message || 'no answer from your sheet')); throw e; }
         if (item.kind === 'budget') budSent = { body: item.body, r };
         if (!r.ok && /unknown action/.test(r.error || '')) { held[item.id] = 1; if (!sync.told) { sync.told = 1; toast('Saved on this phone. It reaches your sheet after its script update.'); } continue; }
@@ -1731,7 +1738,10 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
       say.push([ref ? `Refund, off what ${g.who} owes you` : `${g.who} paid you back`, back]);
       if (fee) { put({ account: g.acct, description: 'Transfer fee', out: fee, category: g.feeCat || 'Cash & other', type: 'Mine', note: 'Transfer fee, ' + g.who + ' paid me back' }); say.push(['Transfer fee', fee]); }
     }
-    if (older) old.push({ name: g.who, amount: older });
+    if (older) { // the payback remembers the older debt it added, so deleting or fixing it takes that debt away too
+      old.push({ name: g.who, amount: older });
+      const r = rows.filter(x => x.type === 'Payback').pop(); if (r) r.olderBy = r2(older - r.in);
+    }
     if (extra && g.extra === 'gift') { income(extra, 'Gift / goodwill', 'Extra from ' + g.who); say.push([`Gift from ${g.who}`, extra]); }
     if (extra && g.extra === 'mine') { income(extra, 'Other income', g.note || 'Refund'); say.push(['Refund you keep', extra]); }
     if (extra && g.extra === 'return') say.push([`Not logged, goes back to ${g.who}`, extra]);
@@ -1746,7 +1756,9 @@ const canUnloan = e => isLoan(e) && +e.in > 0 && !!(e.pending ? e.cid : e.id);
 const gShort = g => { const w = r2((g.sel || []).reduce((t, c) => t + c.left, 0)), v = r2(w - pnum(g.amt)); return v > 0.004 && v <= 50 && v < w * 0.3 ? v : 0; }; // a little less than what they were paying for smells like a transfer fee
 const gX = (m, who) => { // what this person owes. While fixing a payback, as if that payback was not there yet
   const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who), i = x && x.items && G && G.k === 'back' && G.redo ? x.items.findIndex(k => (k.pending ? 'a' + k.cid : k.id) === G.redo[0]) : -1;
-  return i < 0 ? x : { ...x, owes: r2(x.owes - x.items[i].amount), items: x.items.filter((k, n) => n !== i) };
+  if (i < 0) return x;
+  const o = Math.min(olderIn(G.was), x.opening || 0); // nor the older debt it added
+  return { ...x, owes: r2(x.owes - x.items[i].amount - o), opening: r2((x.opening || 0) - o), items: x.items.filter((k, n) => n !== i) };
 };
 const gCharges = m => { const x = G && gX(m, G.who); return x && x.items ? oweLeft(x).map(c => ({ ref: refOf(c), left: c.left, date: c.opening ? '' : c.date, account: c.opening ? '' : c.account })) : []; };
 function paidBack(m, o) { // the one way to log a payback, wherever you start from
@@ -1874,6 +1886,7 @@ async function guideSave(m) {
   for (const o of p.old) await olderDebt(o.name, o.amount);
   const ids = []; for (const r of p.rows) ids.push(await commitEntry({ ...r, gap: gap[r.account] }));
   if (g.redo) for (const id of g.redo) await dropEntry(id); // the new ones are in first, so nothing is ever missing
+  if (g.was) await takeOlder(g.was.who, olderIn(g.was));
   const keep = LS.get('splits', []).filter(s => !g.redo || s.ids[0] !== g.redo[0]);
   if (g.k === 'split' && !Object.values(gap).some(Boolean)) keep.push({ ids, g: { ...g, redo: null } });
   LS.set('splits', keep.slice(-40));
@@ -1886,6 +1899,25 @@ async function guideSave(m) {
 async function olderDebt(name, amount) { // they paid more than what is listed: the rest was owed from before Ipon knew
   if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount, note: '' });
   else await dbPut('owed', { id: uid(), person: name, owes: amount, note: '' });
+}
+// A payback for a debt Ipon never knew adds that debt too. Its ID says how much more (OLD) or less (OLM) than the payback that was, in centavos,
+// so it still adds up after the amount is changed, and on any phone. Typed IDs are small letters, so the capitals can't be there by chance.
+const olderIn = r => { const k = r && r.type === 'Payback' && /OL([DM])(\d+)$/.exec(r.id || r.cid || ''); return k ? Math.max(0, r2((+r.in || 0) + (k[1] === 'M' ? -1 : 1) * k[2] / 100)) : 0; };
+async function takeOlder(name, amount) { // that older debt goes away again
+  if (!(amount > 0) || !name) return;
+  if (S.mode === 'sheet') return enqueue('person', { action: 'set_opening', person: name, amount: 0, take: amount }); // sync() works out the new figure from the sheet itself
+  let rest = amount;
+  for (const o of (await dbAll('owed')).filter(o => o.person.toLowerCase() === name.toLowerCase()).reverse()) {
+    const v = Math.min(rest, +o.owes || 0); if (!(v > 0)) continue;
+    rest = r2(rest - v); if (r2(o.owes - v) > 0) await dbPut('owed', { ...o, owes: r2(o.owes - v) }); else await dbDel('owed', o.id);
+  }
+}
+async function moveOlder(was, now) { // after an edit: same person = only the difference
+  const a = olderIn(was), b = olderIn(now), same = was.who === now.who;
+  if (same && a === b) return;
+  if (same && b > a) return olderDebt(now.who, r2(b - a));
+  await takeOlder(was.who, same ? r2(a - b) : a);
+  if (!same && b) await olderDebt(now.who, b);
 }
 function localOwes(owed, tx, from) { // phone only: what was typed by hand, plus everything logged for them since Ipon started adding it up
   const list = [], of = n => { let x = list.find(y => y.person.toLowerCase() === String(n).toLowerCase()); if (!x) list.push(x = { person: n, owes: 0, opening: 0, note: '', since: '', items: [] }); return x; };
@@ -2361,7 +2393,7 @@ function bind(m) {
     if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
     if (act === 'deleteEntry') return deleteEdit(F.edit);
     if (act === 'unloan') { const e = F.edit, who = loanWho(e); return paidBack(m, { who, amt: String(+e.in), typed: true, acct: e.account || 'Cash', acctSet: true, date: e.date, redo: [e.pending ? 'a' + e.cid : e.id], unloan: +e.in }); }
-    if (act === 'fixBack') { const e = F.edit; return paidBack(m, { who: e.who, amt: String(+e.in), typed: true, acct: e.account || 'Cash', acctSet: true, date: e.date, redo: [e.pending ? 'a' + e.cid : e.id] }); }
+    if (act === 'fixBack') { const e = F.edit; return paidBack(m, { was: { id: e.id, cid: e.cid, type: e.type, who: e.who, in: +e.in }, who: e.who, amt: String(+e.in), typed: true, acct: e.account || 'Cash', acctSet: true, date: e.date, redo: [e.pending ? 'a' + e.cid : e.id] }); }
     if (act === 'fixSplit') { const s = splitOf(F.edit); if (!s) return; G = { ...JSON.parse(JSON.stringify(s.g)), step: 'total', touched: true, redo: s.ids }; return openGuide(); }
     if (act === 'tour') return startTour();
     if (act === 'intro') return playIntro(true);
@@ -2508,15 +2540,17 @@ async function saveEdit(r, entry) {
     enqueue('edit', { action: 'edit', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what }, ...entry });
     patchRows(r, entry);
   } else await putLocal({ ...r, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0 });
+  await moveOlder(r, { ...r, ...entry });
   const back = F.back || 'today', op = F.open; F = null; toast('Updated'); go(back); if (op) OPEN = op;
 }
 async function deleteEdit(r) {
-  const loan = isLoan(r);
-  if (!confirm('Delete this entry? This removes it from ' + (S.mode === 'sheet' ? 'your sheet.' : 'this phone.') + (loan ? ` What you owe ${loanWho(r)} ${+r.in ? 'goes down' : 'goes back up'} by the same amount.` : ''))) return;
+  const loan = isLoan(r), older = olderIn(r);
+  if (!confirm('Delete this entry? This removes it from ' + (S.mode === 'sheet' ? 'your sheet.' : 'this phone.') + (loan ? ` What you owe ${loanWho(r)} ${+r.in ? 'goes down' : 'goes back up'} by the same amount.` : '') + (older ? ` The older ${peso(older)} that ${r.who} owed, added with it, goes too.` : ''))) return;
   if (loan) loanShift(await model(), loanWho(r), +r.in ? -r.in : +r.out);
   dropSplit(r); if (r.pending) await dropEntry('a' + r.cid);
   else if (S.mode === 'sheet') { enqueue('delete', { action: 'delete', row: r.row, id: r.id, orig: { date: r.date, in: +r.in || 0, out: +r.out || 0, what: r.what } }); patchRows(r, null); }
   else await dbDel('tx', r.id);
+  await takeOlder(r.who, older);
   const back = F.back || "today", op = F.open; F = null; toast("Deleted"); go(back); if (op) OPEN = op;
 }
 function editRow(r) {
@@ -2526,7 +2560,7 @@ function editRow(r) {
   go('log');
 }
 async function commitEntry(e) {
-  const cid = uid();
+  const cid = uid() + (e.olderBy === undefined ? '' : (e.olderBy < 0 ? 'OLM' : 'OLD') + Math.round(Math.abs(e.olderBy) * 100));
   const entry = { date: e.date || todayYmd(), account: e.account || S.lastAccount || 'Cash', description: e.description || e.category || 'Spending', in: e.in || '', out: e.in ? '' : e.out, category: e.category || '', type: e.type || 'Mine', who: e.who || '', note: e.note || '', ...(e.bill ? { bill: true } : {}), ...(e.gap ? { gap: true } : {}) };
   if (S.mode === 'sheet') enqueue('log', { action: 'log', cid, ...entry });
   else await putLocal({ id: cid, ...entry, what: entry.description, in: +entry.in || 0, out: +entry.out || 0, made: Date.now() });
