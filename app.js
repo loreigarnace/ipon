@@ -4,7 +4,7 @@
  *  - sheet: a copy of the last summary + a send queue in localStorage; the Google Sheet (via Apps Script) is the truth.
  * The connection (script URL + key) comes from a QR code and lives only in this phone's storage. Never log it. */
 
-const VERSION = '1.42.0';
+const VERSION = '1.43.0';
 const $ = (s, el = document) => el.querySelector(s);
 const fmtPeso = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const peso = n => fmtPeso.format(Number(n) || 0).replace(/\.00$/, '');
@@ -912,7 +912,7 @@ function viewLog(m) {
   <textarea id="what" class="notes" rows="1" placeholder="${isIn ? 'Notes, like who it was from (optional)' : 'Notes or remarks (optional)'}" autocomplete="off" enterkeyhint="done">${esc(F.what)}</textarea>
   <div class="pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button class="key" data-key="${k}"${k === '⌫' ? ' aria-label="Delete"' : ''}>${k === '⌫' ? ico('erase') : k}</button>`).join('')}</div>
   <button class="btn ${isIn ? 'good' : ''}" data-act="save">${ed ? 'Save changes' : isMove ? 'Save the move' : isIn ? 'Save money in' : 'Save'}</button>
-  ${ed && splitOf(ed) ? `<button class="btn ghost" data-act="fixSplit" style="margin-top:10px">Fix the whole ${peso(pnum(splitOf(ed).g.total))} split</button>` : ''}${canRedo(ed) ? '<button class="btn ghost" data-act="fixBack" style="margin-top:10px">Choose what this paid for</button>' : ''}${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
+  ${ed && splitOf(ed) ? `<button class="btn ghost" data-act="fixSplit" style="margin-top:10px">Fix the whole ${peso(pnum(splitOf(ed).g.total))} split</button>` : ''}${canUnloan(ed) ? `<button class="btn ghost" data-act="unloan" style="margin-top:10px">Not borrowed, ${esc(loanWho(ed))} was paying me back</button>` : ''}${canRedo(ed) ? '<button class="btn ghost" data-act="fixBack" style="margin-top:10px">Choose what this paid for</button>' : ''}${ed ? `<button class="btn ghost danger" data-act="deleteEntry" style="margin-top:10px">Delete this entry</button>` : ''}`;
 }
 let HM = null; const HLOAD = {};
 const monthName = k => new Date(k + '-15T12:00:00Z').toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -1634,7 +1634,7 @@ function oweBreakdown(x, off) {
   return left.map(c => row(c, peso(c.left), [c.opening ? '' : shortDay(c.date), c.note && c.note !== c.what ? c.note : '', c.left < c.amount ? peso(c.left) + ' of ' + peso(c.amount) + ' left' : ''].filter(Boolean).join(' · '))).join('') + line('<strong>Still owes you</strong>', peso(x.owes))
     + (Math.abs(sum - x.owes) > 1 ? `<div class="muted" style="font-size:13px;padding-top:6px">Some entries are older or typed in the sheet by hand, so they are not listed here.</div>` : '')
     + (off ? `<div class="muted" style="font-size:13px;padding-top:6px">Already taken off what you owe ${esc(x.person)} in To pay.</div>` : '')
-    + `<div class="owebtns"><button class="chip small" data-paid="${esc(x.person)}">Paid me back</button><button class="chip small" data-face="${esc(x.person)}">Change avatar</button></div>`
+    + `<div class="owebtns"><button class="chip small" data-paid="${esc(x.person)}">Paid me back</button><button class="chip small" data-more="${esc(x.person)}">Owes me more</button><button class="chip small" data-face="${esc(x.person)}">Change avatar</button></div>`
     + (paid.length ? `<details class="mfold" data-d="pb-${esc(x.person)}"><summary class="mrow"><span>What ${esc(x.person)} already paid</span></summary><div class="inner">${paid.map(c => row(c, peso(-c.amount), [shortDay(c.date), c.note && c.note !== c.what ? c.note : ''].filter(Boolean).join(' · '))).join('')}</div></details>` : '');
 }
 function askOpening(x) { // what they owed before the app started counting: one number in the sheet
@@ -1718,15 +1718,15 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
     put({ account: g.acct, description: 'Borrowed from ' + g.who, in: amt, category: '', type: 'Transfer' });
     say.push([`${g.who} lent you`, amt]); if (owed > 0.004) say.push(['You already owed', r2(owed)]); say.push([`You owe ${g.who}`, r2(amt + (owed || 0))]);
   } else {
-    const amt = pnum(g.amt), forMe = g.k === 'refund' && g.who === '', list = Math.max(0, r2(owed || 0)), ref = g.k === 'refund', sel = !ref && g.sel || [], fee = g.short === 'fee' ? gShort(g) : 0, paid = r2(amt + fee), over = forMe ? 0 : r2(paid - list), extra = over > 0.004 ? over : 0, main = r2(paid - extra); // paid = what comes off their utang, even if a fee ate some of it
+    const amt = pnum(g.amt), forMe = g.k === 'refund' && g.who === '', list = Math.max(0, r2(owed || 0)), ref = g.k === 'refund', sel = !ref && g.sel || [], fee = g.short === 'fee' ? gShort(g) : 0, paid = r2(amt + fee), sep = g.k === 'back' && !!g.sep, over = forMe ? 0 : sep ? paid : r2(paid - list), extra = over > 0.004 ? over : 0, main = r2(paid - extra); // paid = what comes off their utang, even if a fee ate some of it
     if (!(amt > 0)) return { err: 'Type the amount first.' };
     const income = (a, cat, note) => put({ account: g.acct, description: cat === 'Other income' ? 'Refund' : cat, in: a, category: cat, type: 'Income', note });
     if (forMe) { income(amt, 'Other income', g.note || 'Refund'); say.push(['Refund for you', amt]); return done(); }
-    if (extra && !g.extra) return { over: extra, list };
-    const back = extra && g.extra === 'old' ? paid : main, older = extra && g.extra === 'old' ? r2(extra + pnum(g.left)) : 0;
+    if (extra && !g.extra && !sep) return { over: extra, list };
+    const back = extra && (sep || g.extra === 'old') ? paid : main, older = extra && (sep || g.extra === 'old') ? r2(extra + pnum(g.left)) : 0;
     if (back > 0) {
       const bits = {}; let rest = back; sel.forEach(c => { const v = Math.min(rest, c.left); if (v > 0.004) { bits[c.ref] = r2((bits[c.ref] || 0) + v); rest = r2(rest - v); } }); // one entry for each thing it paid for
-      if (rest > 0.004) { const k = g.note || ''; bits[k] = r2((bits[k] || 0) + rest); }
+      if (rest > 0.004) { const k = sep ? 'Owed from before' : g.note || ''; bits[k] = r2((bits[k] || 0) + rest); }
       Object.keys(bits).forEach(k => put({ account: g.acct, description: (ref ? 'Refund for ' : 'Paid back by ') + g.who, in: bits[k], category: 'Payback', type: 'Payback', who: g.who, note: k }));
       say.push([ref ? `Refund, off what ${g.who} owes you` : `${g.who} paid you back`, back]);
       if (fee) { put({ account: g.acct, description: 'Transfer fee', out: fee, category: g.feeCat || 'Cash & other', type: 'Mine', note: 'Transfer fee, ' + g.who + ' paid me back' }); say.push(['Transfer fee', fee]); }
@@ -1742,6 +1742,7 @@ function guidePlan(g, owed) { // answers -> the entries to log, in plain words t
   function done(more) { const net = {}; rows.forEach(r => { net[r.account] = r2((net[r.account] || 0) + (+r.in || 0) - (+r.out || 0)); }); return { rows, say, net, old, over: 0, ...more }; }
 }
 const canRedo = e => !!e && e.type === 'Payback' && !!e.who && !!(e.pending ? e.cid : e.id) && !splitOf(e) && /^Paid back by /.test(e.what || e.description || '') && e.note !== 'Taken off what I owed';
+const canUnloan = e => isLoan(e) && +e.in > 0 && !!(e.pending ? e.cid : e.id);
 const gShort = g => { const w = r2((g.sel || []).reduce((t, c) => t + c.left, 0)), v = r2(w - pnum(g.amt)); return v > 0.004 && v <= 50 && v < w * 0.3 ? v : 0; }; // a little less than what they were paying for smells like a transfer fee
 const gX = (m, who) => { // what this person owes. While fixing a payback, as if that payback was not there yet
   const x = (m.fronted && m.fronted.owesYou || []).find(y => y.person === who), i = x && x.items && G && G.k === 'back' && G.redo ? x.items.findIndex(k => (k.pending ? 'a' + k.cid : k.id) === G.redo[0]) : -1;
@@ -1755,8 +1756,8 @@ function paidBack(m, o) { // the one way to log a payback, wherever you start fr
   if (G.who) { gWho(m); gStep(m, 1); }
   return openGuide();
 }
-function gWho(m) { const y = gX(m, G.who), a = y && paidFrom(y); G.sel = []; G.short = G.extra = G.left = ''; if (!G.typed) G.amt = y && y.owes > 0.005 ? String(r2(y.owes)) : ''; if (!G.acctSet && a && m.lists.accounts.indexOf(a) >= 0) G.acct = a; }
-function gSel(m, list) { G.sel = list; G.short = ''; const w = r2(list.reduce((t, c) => t + c.left, 0)), a = list.length && list[0].account; if (!G.typed && w) G.amt = String(w); if (!G.acctSet && a && !isCredit(a) && m.lists.accounts.indexOf(a) >= 0) G.acct = a; }
+function gWho(m) { const y = gX(m, G.who), a = y && paidFrom(y); G.sel = []; G.sep = false; G.short = G.extra = G.left = ''; if (!G.typed) G.amt = y && y.owes > 0.005 ? String(r2(y.owes)) : ''; if (!G.acctSet && a && m.lists.accounts.indexOf(a) >= 0) G.acct = a; }
+function gSel(m, list) { G.sel = list; G.sep = false; G.short = ''; const w = r2(list.reduce((t, c) => t + c.left, 0)), a = list.length && list[0].account; if (!G.typed && w) G.amt = String(w); if (!G.acctSet && a && !isCredit(a) && m.lists.accounts.indexOf(a) >= 0) G.acct = a; }
 const gOwed = (m, who) => { if (G && G.k === 'borrow') { const l = loanOf(m, who); return l ? l.amount : 0; } const x = gX(m, who); return x ? x.owes : 0; };
 const dateBox = (attr, v) => `<div class="dbox"><input ${attr} type="date" value="${esc(v || '')}" oninput="this.toggleAttribute('data-on', !!this.value)" ${v ? 'data-on' : ''}><span aria-hidden="true">Tap to pick a day</span></div>`; // an iPhone shows an empty date as a blank box
 function borrow(m, o) { G = { k: 'borrow', step: 'who', total: '', amt: '', acct: startAcct(m), date: m.today, cat: '', note: '', ppl: [], me: true, part: {}, how: {}, into: {}, who: '', extra: '', by: '', ...o }; return openGuide(); }
@@ -1764,10 +1765,10 @@ function gStep(m, d) { // the next question, skipping "the extra" when there is 
   const s = GSTEPS[G.rid ? 'arrived' : G.k]; let i = s.indexOf(G.step) + d;
   for (;;) { // questions that do not apply are skipped, both ways
     if (s[i] === 'rest' && !(r2(G.due - pnum(G.amt)) > 0.004)) { G.rest = ''; i += d; }
-    else if (s[i] === 'extra' && !(G.who && r2(pnum(G.amt) + (G.short === 'fee' ? gShort(G) : 0) - Math.max(0, gOwed(m, G.who))) > 0.004)) { G.extra = ''; i += d; }
-    else if (s[i] === 'what' && G.k === 'back' && gCharges(m).length < 2) { gSel(m, gCharges(m)); i += d; }
+    else if (s[i] === 'extra' && G.sep || s[i] === 'extra' && !(G.who && r2(pnum(G.amt) + (G.short === 'fee' ? gShort(G) : 0) - Math.max(0, gOwed(m, G.who))) > 0.004)) { G.extra = ''; i += d; }
+    else if (s[i] === 'what' && G.k === 'back' && !gCharges(m).length) { gSel(m, []); G.sep = !(gOwed(m, G.who) > 0.004); i += d; }
     else if (s[i] === 'short' && !gShort(G)) { G.short = ''; i += d; }
-    else if (s[i] === 'left' && G.extra !== 'old') { G.left = ''; i += d; }
+    else if (s[i] === 'left' && G.extra !== 'old' && !G.sep) { G.left = ''; i += d; }
     else break;
   }
   if (i < 0) G = { ...G, k: '', step: '' }; else G.step = s[i];
@@ -1787,10 +1788,10 @@ function guideBody(m) {
   if (G.k === 'back' && G.step === 'what') {
     const l = gCharges(m), on = c => G.sel.some(k => k.ref === c.ref && k.date === c.date && k.left === c.left), w = r2(G.sel.reduce((t, c) => t + c.left, 0));
     return [`What did ${n} pay for?`, `<p class="note" style="margin:4px 2px 8px">Tap everything this payment covers. ${n} owes you ${peso(gOwed(m, G.who))} in all.</p>` + l.map((c, i) => `<button class="gopt gtick ${on(c) ? 'on' : ''}" data-gsel="${i}" aria-pressed="${on(c)}"><i>${on(c) ? ico('check') : ''}</i><span class="grow"><b>${esc(c.ref)}</b>${c.date ? `<small>${shortDay(c.date)}</small>` : ''}</span><b class="num">${peso(c.left)}</b></button>`).join('')
-      + next(G.sel.length ? 'Next, ' + peso(w) : 'Next') + '<button class="btn ghost" style="margin-top:10px" data-g="oldest">Not sure, start with the oldest</button>'];
+      + next(G.sel.length ? 'Next, ' + peso(w) : 'Next') + '<button class="btn ghost" style="margin-top:10px" data-g="unlisted">Something not listed here</button>' + (l.length > 1 ? '<button class="btn ghost" style="margin-top:10px" data-g="oldest">Not sure, start with the oldest</button>' : '')];
   }
   if (G.step === 'short') { const v = peso(gShort(G)); return [`${v} less arrived. Why?`, opt('fee', 'A transfer fee', `${n} is cleared, and the ${v} is logged as a fee`, G.short === 'fee') + opt('owes', `${n} still owes me ${v}`, 'It stays on the list', G.short === 'owes')]; }
-  if (G.step === 'left') return [`How much does ${n} still owe you after this?`, '<p class="note" style="margin:4px 2px 8px">Type 0 if this settles everything.</p>' + money('left', G.left) + next()];
+  if (G.step === 'left') return [`How much of that does ${n} still owe you?`, `<p class="note" style="margin:4px 2px 8px">After this payment. Type 0 if it is all paid.${gOwed(m, G.who) > 0.004 ? ` Leave out the ${peso(gOwed(m, G.who))} already in your list.` : ''}</p>` + money('left', G.left) + next()];
   if (G.step === 'what') return ['What was it for?', `<div class="gcats">${usageSort(m.lists.categories.filter(c => !NOT_SPEND.test(c)), 'cat').map(c => `<button class="cat c3 ${c === G.cat ? 'on' : ''}" data-gc="${esc(c)}" aria-pressed="${c === G.cat}"><i>${catIcon(c, ico('dots'))}</i><span>${esc(shortCat(c))}</span></button>`).join('')}</div>` + note('What or where, like Dinner (optional)') + next()];
   if (G.k === 'split' && G.step === 'who') return ['Who else was it for?', `<div class="whos wrap">${ppl.map(p => face(p, G.ppl.indexOf(p) >= 0)).join('')}${plus}</div><div class="label">Was some of it for you?</div><div class="seg"><button data-gme="1" class="${G.me ? 'on' : ''}">Yes, part is mine</button><button data-gme="" class="${G.me ? '' : 'on'}">No, all for them</button></div>` + next()];
   if (G.step === 'parts') return ['How much was each part?', `<p class="note" style="margin:4px 2px 8px">I split ${peso(pnum(G.total))} evenly. Change any part that was different.</p>${G.ppl.map(p => `<label class="gpart"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span><input data-gpart="${esc(p)}" class="num" inputmode="decimal" autocomplete="off" value="${esc(G.part[p] || '')}"></label>`).join('')}<div class="gpart me" id="gRest"></div><button class="chip small" data-g="even">Split evenly again</button>` + next()];
@@ -1803,12 +1804,12 @@ function guideBody(m) {
   if (G.step === 'acct') return ['Where did it get credited?', m.lists.accounts.map(a => opt(a, esc(a), '', G.acctSet && G.acct === a)).join('')];
   if (G.step === 'rest') { const e = peso(r2(G.due - pnum(G.amt))); return [`What about the other ${e}?`, opt('wait', 'Still coming', `Ipon keeps waiting for ${e}`, G.rest === 'wait') + opt('all', 'That’s all I’m getting', '', G.rest === 'all')]; }
   if (G.step === 'for') return ['Who was the item for?', `<p class="note" style="margin:4px 2px 8px">If you bought it for someone who is paying you back, tap them.</p>${opt('', 'For me', 'Or something I treated someone to', G.forSet && !G.who)}<div class="whos wrap">${ppl.map(p => face(p, G.who === p, gOwed(m, p) > 0.005 ? peso0(gOwed(m, p)) : '')).join('')}</div>`];
-  if (G.step === 'amt') { const o = gOwed(m, G.who); return [G.rid ? 'How much arrived?' : G.k === 'refund' ? 'How much was refunded?' : `How much did ${n} pay?`, (G.who ? `<p class="note" style="margin:4px 2px 8px">${o > 0.005 ? `${n} owes you ${peso(o)}.` : `Nothing is listed for ${n} right now.`}</p>` : '') + money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + (G.k === 'back' && G.sel.length ? `<p class="note" style="margin:8px 2px">For ${esc([...new Set(G.sel.map(c => c.ref))].join(', '))}. Type what really arrived, even if a fee was taken out.</p>` : note('Notes (optional)')) + next()]; }
+  if (G.step === 'amt') { const o = gOwed(m, G.who); return [G.rid ? 'How much arrived?' : G.k === 'refund' ? 'How much was refunded?' : `How much did ${n} pay?`, (G.who ? `<p class="note" style="margin:4px 2px 8px">${o > 0.005 ? `${n} owes you ${peso(o)}.` : `Nothing is listed for ${n} right now.`}</p>` : '') + money('amt', G.amt) + `<div class="picks" style="margin-top:10px">${pick('acct', 'It went into', accts, G.acct)}${when()}</div>` + (G.k === 'back' && G.sel.length ? `<p class="note" style="margin:8px 2px">For ${esc([...new Set(G.sel.map(c => c.ref))].join(', '))}. Type what really arrived, even if a fee was taken out.</p>` : G.k === 'back' && G.sep ? `<p class="note" style="margin:8px 2px">Type what arrived now. Next, I ask how much of it is still left.</p>` : note('Notes (optional)')) + next()]; }
   if (G.step === 'extra') { const e = peso(r2(pnum(G.amt) + (G.short === 'fee' ? gShort(G) : 0) - Math.max(0, gOwed(m, G.who)))); return [`What is the extra ${e}?`, `<p class="note" style="margin:4px 2px 8px">That is more than ${n} owes you.</p>` + (G.k === 'back' ? opt('return', 'A mistake, I’m sending it back', '', G.extra === 'return') + opt('old', 'An older debt I never logged', 'Next, I ask how much is still left', G.extra === 'old') + opt('gift', 'A gift, or they said keep it', '', G.extra === 'gift') : opt('return', `It’s ${n}’s, I’m giving it to them`, 'They already paid you for it', G.extra === 'return') + opt('mine', 'It’s mine to keep', '', G.extra === 'mine'))]; }
   const p = guidePlan(G, gOwed(m, G.who)); if (p.err || !p.rows) return ['Check this', `<p class="gsay">${esc(p.err || 'Something is missing. Go back one step.')}</p>`];
   return ['Is this right?', `<div class="card gsum">${(G.k === 'split' ? [['You paid in total', pnum(G.total), 'total']] : []).concat(p.say).map(s => /still owes you$|^You owe |^You already owed$/.test(s[0]) ? `<div class="wrow"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}</b></div>` : `<button class="wrow gfix" data-gs="${s[2] || (G.k === 'split' ? 'parts' : 'amt')}"><span>${esc(s[0])}</span><b class="num">${peso(s[1])}<em>Edit</em></b></button>`).join('')}</div>${G.rest === 'wait' ? `<p class="gsay">Ipon keeps waiting for the other ${peso(r2(G.due - pnum(G.amt)))}.</p>` : ''}
     ${G.k === 'borrow' ? `<p class="gsay">${G.by ? `Pay it back by ${esc(niceDate(G.by))}.` : gOwed(m, G.who) ? 'The day to pay it back stays the same.' : 'No day set yet. You can add one in Bills.'} It goes in Bills, and it is not counted as income.</p>` : ''}<div class="label">Your accounts</div>${Object.keys(p.net).map(a => `<div class="wrow" style="padding:4px 4px"><span>${esc(a)}</span><b class="num">${p.net[a] < 0 ? '−' : '+'}${peso(Math.abs(p.net[a]))}</b></div>`).join('') || '<p class="note" style="margin:4px">No change.</p>'}
-    ${p.rows.filter(x => x.type === 'Payback').length > 1 && G.k === 'back' ? '<p class="gsay">Saved as one entry for each thing it paid for.</p>' : ''}${p.ret ? `<p class="gsay">Until you send the ${peso(p.ret)} back, your real ${esc(G.acct)} balance will be that much higher than Ipon's. After that they match.</p>` : ''}${p.rows.length ? next(G.redo ? 'Save the fix' : 'Log it', 'log') : G.rid ? next('Done, stop waiting for it', 'log') : '<p class="gsay">There is nothing to log.</p><button class="btn" data-ps="x">Done</button>'}`];
+    ${p.rows.filter(x => x.type === 'Payback').length > 1 && G.k === 'back' ? '<p class="gsay">Saved as one entry for each thing it paid for.</p>' : ''}${G.unloan ? `<p class="gsay">You no longer owe ${esc(G.who)} the ${peso(G.unloan)}. This replaces the old entry, so your balance is not counted twice.</p>` : G.k === 'back' && G.redo ? '<p class="gsay">This replaces the old entry, so your balance is not counted twice.</p>' : ''}${p.ret ? `<p class="gsay">Until you send the ${peso(p.ret)} back, your real ${esc(G.acct)} balance will be that much higher than Ipon's. After that they match.</p>` : ''}${p.rows.length ? next(G.redo ? 'Save the fix' : 'Log it', 'log') : G.rid ? next('Done, stop waiting for it', 'log') : '<p class="gsay">There is nothing to log.</p><button class="btn" data-ps="x">Done</button>'}`];
 }
 async function openGuide() {
   if (!G) return; const m = await model(), had = document.getElementById('paySheet'); if (had) had.remove();
@@ -1844,13 +1845,14 @@ async function openGuide() {
     if (x.g === 'prev') { if (G.rid && G.step === 'acct' || G.redo && G.step === 'total') return close(); return go1(-1); }
     if (x.gs) { G.step = x.gs; return draw(true); }
     if (x.g === 'even') { G.touched = false; gEven(); return draw(); }
+    if (x.g === 'unlisted') { gSel(m, []); G.sep = true; if (!G.typed) G.amt = ''; return go1(1); }
     if (x.g === 'oldest') { gSel(m, []); if (!G.typed) G.amt = String(r2(gOwed(m, G.who))); return go1(1); }
     if (x.g === 'noday') { G.by = ''; return go1(1); }
     if (x.g === 'next') {
       if (G.step === 'by' && !G.by) return hint('Pick a day, or tap “I\'m not sure yet”.');
       if (G.step === 'total' && !pnum(G.total)) return hint('Type the total first.');
       if (G.step === 'amt' && !pnum(G.amt)) return hint('Type the amount first.');
-      if (G.k === 'back' && G.step === 'what') { if (!G.sel.length) return hint('Tap what it was for, or choose “Not sure”.'); return go1(1); }
+      if (G.k === 'back' && G.step === 'what') { if (!G.sel.length) return hint('Tap what it was for, or “Something not listed here”.'); return go1(1); }
       if (G.step === 'what' && !G.cat) return hint('Tap what it was for.');
       if (G.k === 'split' && G.step === 'who') { if (!G.ppl.length) return hint('Tap at least one person.'); if (!G.touched) gEven(); }
       if (G.step === 'parts') { const p = guidePlan(G); if (p.err) return hint(p.err); }
@@ -1867,6 +1869,7 @@ async function guideSave(m) {
   if (!g.redo) Object.keys(p.net).forEach(a => { gap[a] = !mixed(a) && askGap(m, a, p.net[a], g.date); }); // asked once for each account, not for every line
   const listed = (m.fronted && m.fronted.owesYou || []).map(x => x.person);
   if (S.mode === 'sheet') [...new Set(p.rows.filter(r => r.type === 'Fronted' || r.type === 'Payback').map(r => r.who))].filter(w => listed.indexOf(w) < 0).forEach(name => enqueue('person', { action: 'add_person', cid: uid(), name, amount: 0, note: '' }));
+  if (g.unloan) loanShift(m, g.who, -g.unloan);
   if (g.k === 'borrow') loanShift(m, g.who, pnum(g.amt), g.by);
   for (const o of p.old) await olderDebt(o.name, o.amount);
   const ids = []; for (const r of p.rows) ids.push(await commitEntry({ ...r, gap: gap[r.account] }));
@@ -1952,42 +1955,48 @@ async function dropEntry(id) {
 }
 function owesCard(m) { // Money: everyone who owes you, with the add button in plain sight
   const o = (m.fronted && m.fronted.owesYou || []).filter(x => x.owes > 0.005); if (m.local && !o.length) return '';
-  return `<div class="card owes"><div class="carhd"><b>Who owes you</b>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Someone owes me</button>'}</div>
+  return `<div class="card owes"><div class="carhd"><b>Who owes you</b><button class="chip small" data-act="addPerson">＋ Someone owes me</button></div>
   ${o.length ? `<div class="whos">${o.map(x => `<button class="who" data-owes="${esc(x.person)}"><i>${faceImg(faceOf(x.person), x.person)}</i><span>${esc(x.person)}</span><b class="num">${peso0(x.owes)}</b></button>`).join('')}</div>` : '<p class="muted" style="margin:8px 4px 2px;font-size:14px">Nobody right now.</p>'}</div>`;
 }
-function askPerson(m) { // a new name for the list, or more for someone already on it
+function askPerson(m, who) { // a new name for the list, or more for someone already on it
   const old = document.getElementById('paySheet'); if (old) old.remove();
-  const names = m.lists.people.concat((m.fronted && m.fronted.owesYou || []).map(x => x.person)), known = n => names.find(x => x.toLowerCase() === n.toLowerCase());
+  const names = m.lists.people.concat((m.fronted && m.fronted.owesYou || []).map(x => x.person)), known = n => names.find(x => x.toLowerCase() === n.toLowerCase()), all = names.filter((x, i) => names.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i); let sel = '';
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
-  d.innerHTML = `<div class="row"><h2 id="psTitle">Who owes you?</h2><button class="chip small" data-ps="x">Cancel</button></div>
-    <label class="label" for="psName">Name</label><div class="nameface"><button type="button" class="ic face c-green" data-ps="face" aria-label="Choose an avatar" aria-expanded="false"><span id="psFace">${ico('ipon')}</span></button><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby"></div>
-    <div class="faces strip" id="psFaces" hidden>${faceGrid('')}</div>
-    <label class="label" for="psAmt">How much do they owe you?</label><input id="psAmt" class="payamt num" inputmode="decimal" autocomplete="off" placeholder="0">
+  d.innerHTML = `<div class="row"><h2 id="psTitle" tabindex="-1">Who owes you?</h2><button class="chip small" data-ps="x">Cancel</button></div>
+    ${all.length ? `<div class="whos wrap" id="psWho">${all.map(p => `<button type="button" class="who" data-pp="${esc(p)}" aria-pressed="false"><i>${faceImg(faceOf(p), p)}</i><span>${esc(p)}</span></button>`).join('')}<button type="button" class="who" data-pp="" aria-pressed="false"><i class="plus">＋</i><span>New</span></button></div>` : ''}
+    <div id="psNew" ${all.length ? 'hidden' : ''}><label class="label" for="psName">Name</label><div class="nameface"><button type="button" class="ic face c-green" data-ps="face" aria-label="Choose an avatar" aria-expanded="false"><span id="psFace">${ico('ipon')}</span></button><input id="psName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Like Tita Baby"></div>
+    <div class="faces strip" id="psFaces" hidden>${faceGrid('')}</div></div>
+    <label class="label" for="psAmt" id="psAsk">How much do they owe you?</label><input id="psAmt" class="payamt num" inputmode="decimal" autocomplete="off" placeholder="0">
     <div class="muted" id="psHint" style="font-size:13px;min-height:18px;margin:5px 4px 8px" aria-live="polite"></div>
     <textarea id="psNote" class="notes" rows="1" maxlength="100" placeholder="What for (optional)" style="margin-bottom:8px"></textarea>
     <label class="pick"><span>Take it out of an account?</span><b>No, my balances are already right</b><select id="psAcct"><option value="">No, my balances are already right</option>${m.lists.accounts.map(a => `<option value="${esc(a)}">Yes, from ${esc(a)}</option>`).join('')}</select></label>
     <button class="btn" data-ps="save">Add</button>`;
   const close = () => { d.close(); d.remove(); }, hint = t => { $('#psHint', d).textContent = t; };
-  const clean = () => $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), amtOf = () => r2(+$('#psAmt', d).value.replace(/[₱,\s]/g, ''));
+  const clean = () => sel || $('#psName', d).value.replace(/[=*?~<>"]/g, '').replace(/\s+/g, ' ').replace(/^[ +@-]+/, '').trim(), amtOf = () => r2(+$('#psAmt', d).value.replace(/[₱,\s]/g, ''));
   d.onchange = e => { if (e.target.tagName === 'SELECT') e.target.parentNode.querySelector('b').textContent = e.target.selectedOptions[0].textContent; };
-  d.oninput = () => { const k = known(clean()), x = k && (m.fronted && m.fronted.owesYou || []).find(o => o.person === k); hint(!k ? '' : x && x.owes > 0.005 ? `${k} already owes you ${peso(x.owes)}. This adds to it.` : `${k} is already a name in Ipon. This adds what they owe.`); };
+  const say = () => { const k = known(clean()), x = k && (m.fronted && m.fronted.owesYou || []).find(o => o.person === k), a = amtOf(); hint(!k ? '' : x && x.owes > 0.005 ? `${k} already owes you ${peso(x.owes)}.${a > 0 ? ` That makes ${peso(r2(x.owes + a))} in all.` : ' This adds to it.'}` : ''); };
+  const choose = n => { sel = n; d.querySelectorAll('[data-pp]').forEach(b => { const on = b.dataset.pp === n; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); $('#psNew', d).hidden = !!n; $('#psAsk', d).textContent = n && (gx(n) > 0.005) ? `How much more does ${n} owe you?` : n ? `How much does ${n} owe you?` : 'How much do they owe you?'; say(); $(n ? '#psAmt' : '#psName', d).focus(); };
+  const gx = n => ((m.fronted && m.fronted.owesYou || []).find(o => o.person === n) || {}).owes || 0;
+  d.oninput = say;
   d.onclick = async e => {
     if (e.target === d) return close();
+    const w = e.target.closest('[data-pp]'); if (w) return choose(w.dataset.pp);
     const f = e.target.closest('[data-fp]');
     if (f) { const on = !f.classList.contains('on'); d.querySelectorAll('[data-fp]').forEach(x => { const y = x === f && on; x.classList.toggle('on', y); x.setAttribute('aria-pressed', y); }); $('#psFace', d).innerHTML = on ? faceImg(f.dataset.fp) : ico('ipon'); $('#psFaces', d).hidden = true; return; }
     const b = e.target.closest('[data-ps]'); if (!b) return;
     if (b.dataset.ps === 'x') return close();
     if (b.dataset.ps === 'face') { const g = $('#psFaces', d); g.hidden = !g.hidden; b.setAttribute('aria-expanded', !g.hidden); return; }
     const typed = clean(), amount = amtOf(), note = $('#psNote', d).value.trim(), account = $('#psAcct', d).value, name = known(typed) || typed;
-    if (!name || /^(total|person)$/i.test(name)) { hint('Type their name first.'); return $('#psName', d).focus(); }
+    if (!name || /^(total|person)$/i.test(name)) { if ($('#psNew', d).hidden) return hint('Tap who owes you, or New.'); hint('Type their name first.'); return $('#psName', d).focus(); }
     if (!(amount > 0)) { hint('Type how much they owe you.'); return $('#psAmt', d).focus(); }
-    const fp = d.querySelector('[data-fp].on'); if (fp) setFace(name, fp.dataset.fp);
+    const fp = !sel && d.querySelector('[data-fp].on'); if (fp) setFace(name, fp.dataset.fp);
     b.disabled = true; close(); ding();
-    enqueue('person', { action: 'add_person', cid: uid(), name, amount: account ? 0 : amount, note: account ? '' : note });
+    if (S.mode === 'sheet') enqueue('person', { action: 'add_person', cid: uid(), name, amount: account ? 0 : amount, note: account ? '' : note });
+    else { if (!known(typed)) { S.lists = { ...S.lists, people: S.lists.people.concat(name) }; saveSettings(); } if (!account) await dbPut('owed', { id: uid(), person: name, owes: amount, note }); }
     if (account) await commitEntry({ date: m.today, account, description: 'Paid for ' + name, out: amount, category: 'Loan or fronted', type: 'Fronted', who: name, note });
     toast(`Added. ${name} owes you ${peso(amount)}${known(typed) ? ' more' : ''}`); render(true);
   };
-  document.body.appendChild(d); d.showModal(); $('#psName', d).focus();
+  document.body.appendChild(d); d.showModal(); if (who && all.indexOf(who) >= 0) choose(who); else if (!all.length) $('#psName', d).focus(); else $('#psTitle', d).focus();
   fitSheet(d);
 }
 function viewOwed(m) {
@@ -1999,11 +2008,11 @@ function viewOwed(m) {
   const top = `<h1>Bills</h1><div class="seg"><button data-bt="pay" class="${BT === 'pay' ? 'on' : ''}">To pay</button><button data-bt="owed" class="${BT === 'owed' ? 'on' : ''}">Owed to me</button></div>`;
   if (BT === 'pay') return top + viewPay(m);
   return top + `
-  <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2>${m.local ? '' : '<button class="chip small" data-act="addPerson">＋ Someone owes me</button>'}</div><div class="card" style="padding:4px 14px">${o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
+  <div class="carhd" style="margin:14px 2px 8px"><h2 style="margin:0">Who owes you</h2><button class="chip small" data-act="addPerson">＋ Someone owes me</button></div><div class="card" style="padding:4px 14px">${o.length && o.every(x => x.items) ? o.map((x, i) => fold('owe' + i, esc(x.person), peso(x.owes), oweBreakdown(x, offOf(x)), '', ['green', faceImg(faceOf(x.person), x.person), x.person])).join('') : list(o, x => `<div class="item">${faceIcon(x.person)}<div class="grow"><div class="t">${esc(x.person)}</div>${offOf(x) ? `<div class="s">Already taken off what you owe ${esc(x.person)} in To pay</div>` : x.note ? `<div class="s">${esc(x.note)}</div>` : ''}</div><div class="num" style="font-weight:650">${peso(x.owes)}</div>${m.local ? `<button class="muted" data-del="owed" data-id="${x.id}">×</button>` : ''}</div>`)}</div>
   ${refundCard(m)}
   ${!m.local ? '' : `<h2>You owe / due soon</h2><div class="card" style="padding:4px 14px">${list(bills, x => `<div class="item"><div class="dot">${ico('receipt')}</div><div class="grow"><div class="t">${esc(x.item)}</div>${x.due || x.note ? `<div class="s">${esc([x.due, x.note].filter(Boolean).join(' · '))}</div>` : ''}</div>${fixable(peso(x.amount), { store: 'bills', id: x.id, item: x.item, amount: x.amount })}${m.local ? `<button class="muted" data-del="bills" data-id="${x.id}">×</button>` : ''}</div>`)}</div>`}
   ${coming.length ? `<h2>Money coming in</h2><div class="card" style="padding:4px 14px">${list(coming, x => `<div class="item"><div class="dot">${ico('income')}</div><div class="grow"><div class="t">${esc(x.item)}</div><div class="s">${esc([x.when, x.note].filter(Boolean).join(' · '))}</div></div>${(t => x.row ? fixable(t, { where: 'coming', row: x.row, item: x.item, amount: x.amount, usd: x.cur === 'USD' }) : `<div class="num">${t}</div>`)(x.cur === 'USD' ? esc(x.shown || '$' + x.amount) : peso(x.amount))}</div>`)}</div>` : ''}
-  ${m.local ? `<h2>Add</h2><div class="card"><div class="seg"><button class="on" data-owekind="owed">Owes me</button><button data-owekind="bills">I owe / bill</button></div>
+  ${m.local ? `<h2>Add something you owe</h2><div class="card">
     <input id="oName" placeholder="Name or bill"><div class="row" style="margin-top:8px"><input id="oAmt" inputmode="decimal" placeholder="Amount"><input id="oNote" placeholder="Note or due date"></div>
     <button class="btn" style="margin-top:10px" data-act="addOwed">Add</button></div>` : ''}`;
 }
@@ -2269,6 +2278,7 @@ function bind(m) {
       backInto(m); return render();
     }
     if (t.dataset.paid) return paidBack(m, { who: t.dataset.paid });
+    if (t.dataset.more) return askPerson(m, t.dataset.more);
     if (t.dataset.oi) { const x = OWE[+t.dataset.oi]; if (x.opening) return askOpening(x); return editRow({ pending: x.pending, cid: x.cid, row: x.row, id: x.id, date: x.date, account: x.account, what: x.what, note: x.note, category: x.category, type: x.type, who: x.person, made: x.made, in: x.amount < 0 ? -x.amount : 0, out: x.amount > 0 ? x.amount : 0 }); }
     if (t.dataset.owes !== undefined) { BT = 'owed'; return go('owed'); }
     if (t.dataset.setcat !== undefined && CAR && CAR.cats.indexOf(t.dataset.setcat) >= 0) return CAR.pick(t.dataset.setcat);
@@ -2314,7 +2324,6 @@ function bind(m) {
       box.hidden = !famOn(); t.parentElement.querySelectorAll('[data-bw]').forEach(b => { b.classList.toggle('on', b === t); b.setAttribute('aria-pressed', b === t); }); return; // no redraw, so nothing typed is lost
     }
     if (t.dataset.outfit) { S.outfit = t.dataset.outfit; saveSettings(); return render(true); }
-    if (t.dataset.owekind) { sc.querySelectorAll('[data-owekind]').forEach(b => b.classList.toggle('on', b === t)); return; }
     if (t.dataset.skind) { SC = { kind: t.dataset.skind, text: '', res: null }; return render(); }
     if (t.dataset.goIn) { if (t.dataset.goIn === 'history' || t.dataset.goIn === 'insights') HM = null; if (t.dataset.goIn === 'insights') INFROM = route; GOTO = t.dataset.to || ''; return go(t.dataset.goIn); }
     if (t.dataset.hm) { HM = addMonth(HM, +t.dataset.hm); return render(); }
@@ -2351,6 +2360,7 @@ function bind(m) {
     if (act === 'edit') return editRow(ROWS[+t.dataset.i]);
     if (act === 'cancelEdit') { const b = F.back || 'today'; F = null; return go(b); }
     if (act === 'deleteEntry') return deleteEdit(F.edit);
+    if (act === 'unloan') { const e = F.edit, who = loanWho(e); return paidBack(m, { who, amt: String(+e.in), typed: true, acct: e.account || 'Cash', acctSet: true, date: e.date, redo: [e.pending ? 'a' + e.cid : e.id], unloan: +e.in }); }
     if (act === 'fixBack') { const e = F.edit; return paidBack(m, { who: e.who, amt: String(+e.in), typed: true, acct: e.account || 'Cash', acctSet: true, date: e.date, redo: [e.pending ? 'a' + e.cid : e.id] }); }
     if (act === 'fixSplit') { const s = splitOf(F.edit); if (!s) return; G = { ...JSON.parse(JSON.stringify(s.g)), step: 'total', touched: true, redo: s.ids }; return openGuide(); }
     if (act === 'tour') return startTour();
@@ -2424,8 +2434,8 @@ function bind(m) {
     if (act === 'allCats') return CAR && askCat(m);
     if (act === 'addPerson') return askPerson(m);
     if (act === 'addOwed') {
-      const kind = sc.querySelector('[data-owekind].on').dataset.owekind, name = $('#oName').value.trim(), amount = +$('#oAmt').value || 0, note = $('#oNote').value.trim(); if (!name) return;
-      await dbPut(kind, kind === 'owed' ? { id: uid(), person: name, owes: amount, note } : { id: uid(), item: name, amount, due: note }); return render(true);
+      const name = $('#oName').value.trim(), amount = +$('#oAmt').value || 0, note = $('#oNote').value.trim(); if (!name) return;
+      await dbPut('bills', { id: uid(), item: name, amount, due: note }); return render(true);
     }
   };
   const st = $('#stage');
@@ -2826,16 +2836,26 @@ const borrowSteps = () => [
   { at: 'log', see: '[data-dir="in"]', tap: '[data-dir="in"]', t: 'When you get money', p: 'Tap <b>In</b>.' },
   { at: 'log', see: '.forseg', t: 'Is it yours to keep?', p: '<b>My income</b> is yours. <b>Paid me back</b> asks who paid and what it was for, then takes it off what they owe. <b>I borrowed it</b> is money you have to pay back. Ipon asks who and when, puts it in Bills, and never counts it as income.' }
 ];
+const oweSteps = m => [
+  { at: 'owed', see: '[data-bt="owed"]', tap: '[data-bt="owed"]', t: 'Who owes you', p: 'Tap <b>Owed to me</b>.' },
+  { at: 'owed', see: '[data-act="addPerson"]', t: 'When someone owes you', p: 'Tap <b>Someone owes me</b>, tap their face, and type how much. If they already owe you, it is added on top. Tap <b>New</b> only for a new person.' },
+  { at: 'owed', see: '.fold[id^="owe"] > summary', tap: '.fold[id^="owe"] > summary', t: 'See what it is for', p: 'Tap a name to open it.' },
+  { at: 'owed', see: '.fold[open] .owebtns', t: 'When they pay you', p: 'Tap <b>Paid me back</b>, tick what it was for, and type what arrived. If a transfer fee was taken, or they still owe you more, Ipon asks.' }
+].filter((x, i) => i < 2 || (m.fronted && m.fronted.owesYou || []).some(y => y.items && Math.abs(y.owes) > 0.005)); // nobody owes yet: nothing to open
 function newsAsk() { // one time, only for people who already know Ipon. New people see it in the guide
-  if ((S.newBorrow && S.newShare) || TOUR || INTRO || !S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
+  if ((S.newBorrow && S.newShare && S.newBack) || TOUR || INTRO || !S.tour || !S.mode || route !== 'today' || document.querySelector('dialog[open]')) return;
   const d = document.createElement('dialog'); d.id = 'paySheet'; d.setAttribute('aria-labelledby', 'psTitle');
-  const pic = !!S.newBorrow; // one thing at a time, the older news first
-  d.innerHTML = pic ? `<div class="row"><h2 id="psTitle" tabindex="-1">New: Share my month</h2>${icon(['pink', ico('hug')])}</div>
+  const back = !!(S.newBorrow && S.newShare), pic = !back && !!S.newBorrow; // one thing at a time, the older news first
+  d.innerHTML = back ? `<div class="row"><h2 id="psTitle" tabindex="-1">New: easier utang</h2></div>
+    <p class="note" style="margin:4px 2px 8px"><b>Someone owes me:</b> tap a face that is already in Ipon. No need to add them again.</p>
+    <p class="note" style="margin:4px 2px 8px"><b>Paid me back:</b> one way to log it. Tick what it was for, and Ipon handles transfer fees and what is still left.</p>
+    <p class="note" style="margin:4px 2px 12px"><b>Logged it wrong?</b> Open the entry. You can change what it paid for, or turn money you “borrowed” into a payback.</p>
+    <button class="btn" data-ps="show">Show me how</button><button class="btn ghost" style="margin-top:10px" data-ps="ok">Got it</button>` : pic ? `<div class="row"><h2 id="psTitle" tabindex="-1">New: Share my month</h2>${icon(['pink', ico('hug')])}</div>
     <p class="note" style="margin:4px 2px 12px">Ipon can now turn this month into one picture for your partner: money in and out, spending, bills, savings and utang. You see it first and choose what to leave out. Find it any time in <b>Money</b>.</p>
     <button class="btn" data-ps="show">See my picture</button><button class="btn ghost" style="margin-top:10px" data-ps="ok">Got it</button>` : `<div class="row"><h2 id="psTitle" tabindex="-1">New: I borrowed money</h2></div>
     <p class="note" style="margin:4px 2px 12px">When someone lends you money, Ipon can now add it to your account and remember that you owe it. It is not counted as income, and paying it back is not counted as spending.</p>
     <button class="btn" data-ps="show">Show me where it is</button><button class="btn ghost" style="margin-top:10px" data-ps="ok">Got it</button>`;
-  const seen = show => { if (pic) S.newShare = 1; else S.newBorrow = 1; saveSettings(); if (d.open) d.close(); d.remove(); if (show) pic ? shareMonth() : startTour(false, true); };
+  const seen = show => { if (back) S.newBack = 1; else if (pic) S.newShare = 1; else S.newBorrow = 1; saveSettings(); if (d.open) d.close(); d.remove(); if (show) pic ? shareMonth() : startTour(false, back ? 'back' : 'borrow'); };
   d.onclick = e => { const b = e.target.closest('[data-ps]'); if (b || e.target === d) seen(b && b.dataset.ps === 'show'); };
   d.oncancel = e => { e.preventDefault(); seen(); };
   document.body.appendChild(d); d.showModal(); $('#psTitle', d).focus();
@@ -2857,6 +2877,7 @@ function tourSteps(m) {
     { at: 'plan', see: '[data-act="shareMonth"]', t: 'Share your month', p: 'This makes one picture of your month to send to your partner. You see it first, and you choose what to leave out.' },
     { see: tab('owed'), tap: tab('owed'), t: 'See your bills', p: 'Tap Bills.' },
     { at: 'owed', see: '[data-bt="owed"]', tap: '[data-bt="owed"]', t: 'To pay, and owed to you', p: '<b>To pay</b> lists your bills and what you borrowed. Tick one when you have paid it. Now tap <b>Owed to me</b> to see who owes you.' },
+    ...oweSteps(m).slice(1),
     { see: tab('settings'), tap: tab('settings'), t: 'Set it up your way', p: 'Tap Me.' },
     { at: 'settings', see: '#savings, #dates, #bal', t: 'What Ipon needs to know', p: 'Your savings, your payday dates and what is in each account. Keep these right and the number on Home will be right.' }
   ];
@@ -2867,7 +2888,7 @@ async function startTour(ask, news) {
   const el = document.createElement('div'); el.id = 'tour';
   el.innerHTML = `${'<i class="tb"></i>'.repeat(5)}<i class="tring"></i><div class="tbox" role="dialog" aria-modal="true" aria-labelledby="tT" aria-describedby="tP"></div>`;
   document.body.appendChild(el);
-  TOUR = { el, m, news, steps: news ? [{ see: '.tabs [data-go="log"]', tap: '.tabs [data-go="log"]', t: 'Start here', p: 'Tap the + button.' }, ...borrowSteps()] : tourSteps(m), i: -1, n: 0 };
+  TOUR = { el, m, news, steps: news === 'back' ? [{ see: '.tabs [data-go="owed"]', tap: '.tabs [data-go="owed"]', t: 'Start here', p: 'Tap Bills.' }, ...oweSteps(m)] : news ? [{ see: '.tabs [data-go="log"]', tap: '.tabs [data-go="log"]', t: 'Start here', p: 'Tap the + button.' }, ...borrowSteps()] : tourSteps(m), i: -1, n: 0 };
   document.addEventListener('click', tourClick, true); document.addEventListener('keydown', tourKey, true);
   if (news) { tourStep(0); return tourFrame(); }
   tourBox({ t: ask && !S.tour ? 'Let me show you around' : 'How to use Ipon', p: 'I will light up a button and you tap it. It takes about a minute, and nothing you do here is saved.' }, `<button class="btn ghost" data-tour="${ask ? 'later' : 'quit'}">${ask ? 'Later' : 'Close'}</button><button class="btn" data-tour="next">Start</button>`);
@@ -2882,7 +2903,8 @@ const tourEls = s => s && s.see ? [...document.querySelectorAll(s.see)].filter(e
 async function tourStep(i) {
   const T = TOUR; if (!T) return;
   if (i >= T.steps.length) {
-    T.i = i; T.on = null; S.tour = 1; S.newBorrow = 1; if (!T.news) S.newShare = 1; saveSettings(); go('today');
+    T.i = i; T.on = null; T.busy = false; S.tour = 1; S.newBorrow = 1; if (!T.news) S.newShare = S.newBack = 1; saveSettings(); go('today');
+    if (T.news === 'back') return tourBox({ t: 'That\'s it!', p: 'If you logged one wrong, open the entry and tap the button under Save to fix it. To see this again, go to <b>Me</b> and tap <b>How to use Ipon</b>.' }, '<button class="btn" data-tour="quit">Done</button>');
     if (T.news) return tourBox({ t: 'That\'s it!', p: 'You can also start from <b>Bills</b>, with <b>I borrowed money</b>. When you pay it back, tick it there.' }, '<button class="btn" data-tour="quit">Done</button>');
     return tourBox({ t: 'You\'re ready!', p: 'Log things when they happen and I will do the math. To see this again, go to <b>Me</b> and tap <b>How to use Ipon</b>.' }, '<button class="btn" data-tour="quit">Done</button>');
   }
@@ -2933,7 +2955,7 @@ function laterTour() { const n = ((S.tourLater || {}).n || 0) + 1; S.tourLater =
 function endTour(done, skipped) {
   const T = TOUR; if (!T) return; TOUR = null; T.el.remove(); F = null; BT = 'pay';
   document.removeEventListener('click', tourClick, true); document.removeEventListener('keydown', tourKey, true);
-  if (done && !S.tour) { S.tour = 1; S.newBorrow = 1; S.newShare = 1; saveSettings(); }
+  if (done && !S.tour) { S.tour = 1; S.newBorrow = S.newShare = S.newBack = 1; saveSettings(); }
   if (T.i >= 0 && route !== 'today') go('today'); if (skipped) toast('It\'s in Me when you need it');
 }
 
